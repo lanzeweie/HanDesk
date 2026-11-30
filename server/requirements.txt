@@ -1,0 +1,21 @@
+# HanDeck 服务端依赖（Windows 专用）
+# 安装：uv pip install -r requirements.txt
+
+fastapi>=0.110
+uvicorn[standard]>=0.30
+websockets>=12
+pynput>=1.7.6
+pyperclip>=1.8.2
+psutil>=5.9
+screen-brightness-control>=0.22
+pycaw>=20240210
+winsdk==1.0.0b10
+wxPython>=4.2.1
+Pillow>=10.0
+qrcode[pil]>=7.4
+zeroconf>=0.131
+watchdog>=4.0
+plyer>=2.1
+
+# 打包（Phase 6，开发时可不装）
+# pyinstaller>=6.0

@@ -1,0 +1,476 @@
+"""data/ 目录的持久化层。
+
+管理三份 JSON：`id.json`（本机标识与端口）、`devices.json`（已配对设备白名单）、
+`orderlist.json`（指令白名单）。所有写操作走「同目录临时文件 + os.replace」
+原子替换，避免 watchdog 与编辑器并发读到半截 JSON。
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime
+import json
+import logging
+import os
+import socket
+import sys
+import tempfile
+import threading
+import uuid
+from typing import Any
+
+import psutil
+
+logger = logging.getLogger(__name__)
+
+if getattr(sys, "frozen", False):
+    # PyInstaller onefile 会把 __file__ 指到临时解包目录，配置必须落在 exe 旁边，
+    # 否则每次启动都像"第一次运行"。
+    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+DATA_DIR = os.path.join(BASE_DIR, "data")
+ID_PATH = os.path.join(DATA_DIR, "id.json")
+DEVICES_PATH = os.path.join(DATA_DIR, "devices.json")
+ORDERLIST_PATH = os.path.join(DATA_DIR, "orderlist.json")
+
+SERVER_VERSION = "1.0.0"
+DEFAULT_PORT = 5202
+
+_AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_AUTOSTART_NAME = "HanDeck"
+
+# 服务端专属字段：下发给客户端前必须剔除，保证底层执行源不外泄。
+PRIVATE_FIELDS = ("_exec", "_exec_on", "_exec_off", "_handler")
+
+# 虚拟网卡名关键字：取本机局域网 IP / MAC 时必须跳过，否则会把手机引到
+# 不通的私有网段（VMware、Hyper-V、WSL、Tailscale 等）。
+_VIRTUAL_ADAPTER_HINTS = (
+    "vmware",
+    "virtualbox",
+    "vethernet",
+    "hyper-v",
+    "loopback",
+    "wsl",
+    "tailscale",
+    "zerotier",
+    "docker",
+    "vpn",
+    "tap-",
+    "tun",
+)
+
+DEFAULT_ORDERLIST: list[dict[str, Any]] = [
+    {
+        "action_id": "sys_lock_screen",
+        "title": "一键锁屏",
+        "subtitle": "离开座位快速锁定",
+        "icon": "lock",
+        "type": "button",
+        "accent": "blue",
+        "require_confirm": False,
+        "_exec": "rundll32.exe user32.dll,LockWorkStation",
+        "_shell": "cmd",
+        "_wait": False,
+        "_hidden": True,
+    },
+    {
+        "action_id": "sys_sleep",
+        "title": "电脑睡眠",
+        "subtitle": "低功耗挂起快速唤醒",
+        "icon": "moon",
+        "type": "button",
+        "accent": "orange",
+        "require_confirm": True,
+        "confirm_msg": "确定要让电脑进入睡眠状态吗？",
+        "_exec": "rundll32.exe powrprof.dll,SetSuspendState 0,1,0",
+        "_shell": "cmd",
+        "_wait": False,
+        "_hidden": True,
+    },
+    {
+        "action_id": "sys_shutdown",
+        "title": "安全关机",
+        "subtitle": "关闭远程主机电源",
+        "icon": "power",
+        "type": "button",
+        "accent": "red",
+        "require_confirm": True,
+        "confirm_msg": "确定要关闭电脑吗？请确保重要文档已保存。",
+        "_exec": "shutdown /s /t 10",
+        "_shell": "cmd",
+        "_wait": True,
+        "_hidden": True,
+    },
+    {
+        "action_id": "task_manager",
+        "title": "任务管理器",
+        "subtitle": "远程查看进程占用",
+        "icon": "activity",
+        "type": "button",
+        "accent": "blue",
+        "require_confirm": False,
+        "_exec": "taskmgr.exe",
+        "_shell": "cmd",
+        "_wait": False,
+        "_hidden": True,
+    },
+]
+
+_locks: dict[str, threading.RLock] = {}
+_locks_guard = threading.Lock()
+
+
+def _lock_for(path: str) -> threading.RLock:
+    """同一路径始终拿到同一把可重入锁。"""
+    key = os.path.normcase(os.path.abspath(path))
+    with _locks_guard:
+        lock = _locks.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _locks[key] = lock
+        return lock
+
+
+def read_json(path: str, default: Any = None) -> Any:
+    """读取 JSON；文件缺失或内容损坏时返回 default 的深拷贝。"""
+    with _lock_for(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fp:
+                return json.load(fp)
+        except FileNotFoundError:
+            return copy.deepcopy(default)
+        except (json.JSONDecodeError, OSError, ValueError) as exc:
+            logger.warning("读取 %s 失败: %s", path, exc)
+            return copy.deepcopy(default)
+
+
+def write_json(path: str, data: Any) -> bool:
+    """原子写入 JSON：写临时文件再替换，杜绝读到半截内容。"""
+    with _lock_for(path):
+        directory = os.path.dirname(path) or "."
+        tmp_path = None
+        try:
+            os.makedirs(directory, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".tmp_", suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fp:
+                json.dump(data, fp, indent=2, ensure_ascii=False)
+                fp.flush()
+                os.fsync(fp.fileno())
+            os.replace(tmp_path, path)
+            tmp_path = None
+            return True
+        except OSError as exc:
+            logger.error("写入 %s 失败: %s", path, exc)
+            return False
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+
+def _now_iso() -> str:
+    return datetime.datetime.now().replace(microsecond=0).isoformat()
+
+
+def get_local_ipv4() -> str:
+    """当前局域网 IPv4。
+
+    优先用 UDP 连接探测系统实际出口（无需真的联网）；没有默认路由时退回
+    遍历物理网卡，跳过回环与虚拟网卡。
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(0.3)
+            sock.connect(("8.8.8.8", 80))
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+
+    fallback = None
+    try:
+        for name, addrs in psutil.net_if_addrs().items():
+            if any(hint in name.lower() for hint in _VIRTUAL_ADAPTER_HINTS):
+                continue
+            for addr in addrs:
+                if addr.family != socket.AF_INET or not addr.address:
+                    continue
+                if addr.address.startswith("127.") or addr.address.startswith("169.254."):
+                    continue
+                if addr.address.startswith("192.168.") or addr.address.startswith("10."):
+                    return addr.address
+                if fallback is None:
+                    fallback = addr.address
+    except Exception as exc:  # psutil 在极端环境下也可能抛异常
+        logger.warning("遍历网卡失败: %s", exc)
+
+    return fallback or "127.0.0.1"
+
+
+def get_mac_address() -> str:
+    """当前活动网卡的 MAC（用作 PIN 派生的固定盐）。
+
+    先按当前 IPv4 定位对应网卡，再退回第一个物理网卡，最后退回 uuid.getnode。
+    """
+    try:
+        current_ip = get_local_ipv4()
+        for name, addrs in psutil.net_if_addrs().items():
+            if any(hint in name.lower() for hint in _VIRTUAL_ADAPTER_HINTS):
+                continue
+            mac = None
+            has_current_ip = False
+            for addr in addrs:
+                if addr.family == socket.AF_INET and addr.address == current_ip:
+                    has_current_ip = True
+                elif addr.family == psutil.AF_LINK and addr.address:
+                    mac = addr.address
+            if mac and (has_current_ip or name not in ("", None)):
+                if has_current_ip:
+                    return mac.lower().replace("-", ":")
+        # 没有匹配到当前 IP 的网卡：取第一个有 MAC 的物理网卡
+        for name, addrs in psutil.net_if_addrs().items():
+            if any(hint in name.lower() for hint in _VIRTUAL_ADAPTER_HINTS):
+                continue
+            for addr in addrs:
+                if addr.family == psutil.AF_LINK and addr.address and len(addr.address) == 17:
+                    return addr.address.lower().replace("-", ":")
+    except Exception as exc:
+        logger.warning("读取 MAC 失败: %s", exc)
+
+    node = uuid.getnode()
+    return ":".join(f"{(node >> shift) & 0xFF:02x}" for shift in range(40, -1, -8))
+
+
+def _default_identity() -> dict[str, Any]:
+    hostname = socket.gethostname() or "HanDeck"
+    return {
+        "name": hostname,
+        "version": SERVER_VERSION,
+        "created_at": _now_iso(),
+        "port": DEFAULT_PORT,
+    }
+
+
+def load_identity() -> dict[str, Any]:
+    data = read_json(ID_PATH, None)
+    if not isinstance(data, dict):
+        return _default_identity()
+    identity = _default_identity()
+    identity.update(data)
+    return identity
+
+
+def save_identity(patch: dict[str, Any]) -> dict[str, Any]:
+    """合并写入 id.json，返回合并后的完整内容。"""
+    identity = load_identity()
+    identity.update({k: v for k, v in patch.items() if v is not None})
+    write_json(ID_PATH, identity)
+    return identity
+
+
+def get_server_name() -> str:
+    name = str(load_identity().get("name") or "").strip()
+    return name or socket.gethostname() or "HanDeck"
+
+
+def get_port() -> int:
+    try:
+        port = int(load_identity().get("port") or DEFAULT_PORT)
+    except (TypeError, ValueError):
+        return DEFAULT_PORT
+    return port if 1 <= port <= 65535 else DEFAULT_PORT
+
+
+def set_port(port: int) -> int:
+    port = max(1, min(65535, int(port)))
+    save_identity({"port": port})
+    return port
+
+
+def load_devices() -> list[dict[str, Any]]:
+    raw = read_json(DEVICES_PATH, {"devices": []})
+    if isinstance(raw, dict):
+        devices = raw.get("devices")
+    elif isinstance(raw, list):
+        devices = raw
+    else:
+        devices = None
+    if not isinstance(devices, list):
+        return []
+    return [item for item in devices if isinstance(item, dict) and item.get("device_id")]
+
+
+def save_devices(devices: list[dict[str, Any]]) -> bool:
+    return write_json(DEVICES_PATH, {"devices": devices})
+
+
+def find_device(device_id: str) -> dict[str, Any] | None:
+    for device in load_devices():
+        if device.get("device_id") == device_id:
+            return device
+    return None
+
+
+def upsert_device(device: dict[str, Any]) -> None:
+    device_id = device.get("device_id")
+    if not device_id:
+        return
+    devices = load_devices()
+    for index, existing in enumerate(devices):
+        if existing.get("device_id") == device_id:
+            merged = {**existing, **device}
+            devices[index] = merged
+            save_devices(devices)
+            return
+    devices.append(device)
+    save_devices(devices)
+
+
+def remove_device(device_id: str) -> bool:
+    devices = load_devices()
+    remaining = [d for d in devices if d.get("device_id") != device_id]
+    if len(remaining) == len(devices):
+        return False
+    save_devices(remaining)
+    return True
+
+
+def touch_device(device_id: str) -> None:
+    """刷新 last_seen，用于设备页展示最近心跳时间。"""
+    devices = load_devices()
+    changed = False
+    for device in devices:
+        if device.get("device_id") == device_id:
+            device["last_seen"] = _now_iso()
+            changed = True
+            break
+    if changed:
+        save_devices(devices)
+
+
+def _normalize_order_item(item: Any) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    action_id = str(item.get("action_id") or "").strip()
+    if not action_id:
+        return None
+    normalized = dict(item)
+    normalized["action_id"] = action_id
+    normalized["title"] = str(item.get("title") or action_id)
+    normalized["subtitle"] = str(item.get("subtitle") or "")
+    normalized["icon"] = str(item.get("icon") or "circle")
+    item_type = str(item.get("type") or "button").lower()
+    normalized["type"] = item_type if item_type in ("button", "toggle", "slider") else "button"
+    if normalized["type"] == "button":
+        normalized.setdefault("accent", "blue")
+        normalized["require_confirm"] = bool(item.get("require_confirm", False))
+        if normalized["require_confirm"] and not normalized.get("confirm_msg"):
+            normalized["confirm_msg"] = f"确定要执行「{normalized['title']}」吗？"
+    return normalized
+
+
+def load_orderlist() -> list[dict[str, Any]]:
+    raw = read_json(ORDERLIST_PATH, None)
+    if not isinstance(raw, list):
+        return []
+    items = []
+    for entry in raw:
+        normalized = _normalize_order_item(entry)
+        if normalized:
+            items.append(normalized)
+    return items
+
+
+def save_orderlist(items: list[dict[str, Any]]) -> bool:
+    cleaned = [n for n in (_normalize_order_item(i) for i in items) if n]
+    return write_json(ORDERLIST_PATH, cleaned)
+
+
+def public_orderlist() -> list[dict[str, Any]]:
+    """下发给客户端的净化视图：剔除 `_exec` / `_handler`。"""
+    view = []
+    for item in load_orderlist():
+        view.append({k: v for k, v in item.items() if k not in PRIVATE_FIELDS})
+    return view
+
+
+def find_action(action_id: str) -> dict[str, Any] | None:
+    for item in load_orderlist():
+        if item.get("action_id") == action_id:
+            return item
+    return None
+
+
+def update_action_value(action_id: str, value: Any) -> None:
+    """回写 toggle / slider 的当前值（供服务端推送真实状态）。"""
+    items = load_orderlist()
+    changed = False
+    for item in items:
+        if item.get("action_id") == action_id:
+            if item.get("value") != value:
+                item["value"] = value
+                changed = True
+            break
+    if changed:
+        save_orderlist(items)
+
+
+def _launch_command() -> str:
+    """开机自启动要执行的命令行：打包后指向 exe 自身，开发时指向 main.py。"""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    entry = os.path.join(BASE_DIR, "main.py")
+    return f'"{sys.executable}" "{entry}"'
+
+
+def is_autostart_enabled() -> bool:
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _AUTOSTART_KEY, 0, winreg.KEY_READ) as key:
+            value, _ = winreg.QueryValueEx(key, _AUTOSTART_NAME)
+            return bool(value)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        logger.warning("读取自启动项失败: %s", exc)
+        return False
+
+
+def set_autostart(enable: bool) -> bool:
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, _AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            if enable:
+                winreg.SetValueEx(key, _AUTOSTART_NAME, 0, winreg.REG_SZ, _launch_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, _AUTOSTART_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError as exc:
+        logger.error("写入自启动项失败: %s", exc)
+        return False
+
+
+def init() -> None:
+    """首次启动补齐 data/ 目录与三份默认 JSON。已存在的文件绝不覆盖。"""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if not os.path.exists(ID_PATH):
+        write_json(ID_PATH, _default_identity())
+        logger.info("已创建默认 %s", ID_PATH)
+    if not os.path.exists(DEVICES_PATH):
+        write_json(DEVICES_PATH, {"devices": []})
+        logger.info("已创建默认 %s", DEVICES_PATH)
+    if not os.path.exists(ORDERLIST_PATH):
+        write_json(ORDERLIST_PATH, DEFAULT_ORDERLIST)
+        logger.info("已创建默认 %s", ORDERLIST_PATH)

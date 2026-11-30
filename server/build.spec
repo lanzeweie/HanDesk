@@ -1,0 +1,68 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller 打包配置（Phase 6）。
+
+用法：在 server/ 目录执行
+    uv pip install pyinstaller
+    pyinstaller build.spec
+
+产物：dist/HanDeckServer.exe（单文件、无控制台窗口）。
+运行时数据（data/ 三份 JSON 与日志）生成在 exe 同目录，不打进包里。
+"""
+
+block_cipher = None
+
+hidden = [
+    "uvicorn.logging",
+    "uvicorn.loops.auto",
+    "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.websockets.auto",
+    "uvicorn.lifespan.on",
+    "websockets.legacy",
+    "websockets.legacy.server",
+    "wx.adv",
+    "comtypes.gen",
+    "pythoncom",
+]
+
+excludes = ["tkinter", "matplotlib", "pandas", "scipy", "IPython", "pytest"]
+
+a = Analysis(
+    ["main.py"],
+    pathex=[],
+    binaries=[],
+    datas=[],
+    hiddenimports=hidden,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=excludes,
+    win_no_prefer_redirects=False,
+    win_private_assemblies=False,
+    cipher=block_cipher,
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    [],
+    name="HanDeckServer",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=None,
+)

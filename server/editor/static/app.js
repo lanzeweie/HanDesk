@@ -1,0 +1,1214 @@
+/* HanDeck 本机编辑器：指令列表（顺序即手机顺序，可拖动）+ 表单 + 手机预览。
+   action_id 由这里生成，用户不需要看到也不需要理解它。 */
+(function () {
+    'use strict';
+
+    const API = {
+        state: '/editor/api/state',
+        save: '/editor/api/orderlist',
+        test: '/editor/api/test',
+        identity: '/editor/api/identity',
+    };
+
+    const SVG = window.HAN_DECK_SVG || {};
+    const ICON_GROUPS = window.HAN_DECK_ICONS || [];
+
+    const ACCENTS = [
+        { id: 'blue', name: '蓝', hex: '#0d84ff' },
+        { id: 'orange', name: '橙', hex: '#ff6900' },
+        { id: 'green', name: '绿', hex: '#00b578' },
+        { id: 'red', name: '红', hex: '#ff3b30' },
+    ];
+
+    // 预设色板：点一下就用，最后那个虚线块开系统调色板挑任意颜色。
+    const PRESETS = [
+        '#0d84ff', '#00b8d9', '#00b578', '#34c759',
+        '#ffcc00', '#ff9500', '#ff6900', '#ff3b30',
+        '#ff2d55', '#af52de', '#5856d6', '#8e8e93',
+    ];
+
+    const ICON_LABEL = {};
+    ICON_GROUPS.forEach((group) => {
+        group.icons.forEach(([name, label]) => { ICON_LABEL[name] = label; });
+    });
+
+    const state = {
+        items: [],
+        selectedId: null,
+        dirty: false,
+        serverName: '',
+        dragging: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    // ------------------------------------------------------------------ 工具
+
+    function icon(name, cls) {
+        const body = SVG[name] || SVG.circle || '';
+        return (
+            '<svg class="i' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" fill="none" ' +
+            'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ' +
+            'aria-hidden="true">' + body + '</svg>'
+        );
+    }
+
+    function esc(text) {
+        return String(text == null ? '' : text).replace(/[&<>"']/g, (ch) => (
+            { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+        ));
+    }
+
+    function num(value, fallback) {
+        const parsed = Number(value);
+        return Number.isFinite(parsed) ? parsed : fallback;
+    }
+
+    function newId() {
+        const taken = new Set(state.items.map((item) => item.action_id));
+        for (let i = 0; i < 60; i += 1) {
+            const id = 'act_' + Math.random().toString(16).slice(2, 8);
+            if (!taken.has(id)) return id;
+        }
+        return 'act_' + Date.now().toString(16);
+    }
+
+    function current() {
+        return state.items.find((item) => item.action_id === state.selectedId) || null;
+    }
+
+    const HEX_RE = /^#[0-9a-f]{6}$/;
+
+    function isHex(value) {
+        return HEX_RE.test(String(value || '').toLowerCase());
+    }
+
+    // accent 可以是四个预设名，也可以是 #rrggbb，编辑器里两种都要画出来。
+    function tone(item) {
+        const value = String(item.accent || '').toLowerCase();
+        if (isHex(value)) return value;
+        return ['blue', 'orange', 'green', 'red'].includes(value) ? value : 'blue';
+    }
+
+    function accentHex(item) {
+        const value = tone(item);
+        if (isHex(value)) return value;
+        const found = ACCENTS.find((entry) => entry.id === value);
+        return found ? found.hex : ACCENTS[0].hex;
+    }
+
+    function toneVars(item) {
+        const hex = accentHex(item);
+        return 'style="--tone:' + hex + ';--tone-soft:' + hexToSoft(hex) + '"';
+    }
+
+    function toast(text) {
+        const node = $('toast');
+        node.textContent = text;
+        node.classList.add('show');
+        clearTimeout(toast.timer);
+        toast.timer = setTimeout(() => node.classList.remove('show'), 2200);
+    }
+
+    function markDirty(dirty) {
+        state.dirty = dirty;
+        const node = $('save-state');
+        node.textContent = dirty ? '未保存' : '已保存';
+        node.classList.toggle('dirty', dirty);
+        $('btn-save').disabled = !dirty;
+    }
+
+    function segmentedMarkup(id, options, active, extraClass, full) {
+        const classes = 'segmented' + (full === false ? '' : ' full') + (extraClass ? ' ' + extraClass : '');
+        return (
+            '<div class="' + classes + '" id="' + id + '">' +
+            options.map((option) => (
+                '<button type="button" data-value="' + option.value + '"' +
+                (option.help ? ' data-help="' + esc(option.help) + '"' : '') +
+                (option.value === active ? ' class="active"' : '') + '>' + esc(option.label) + '</button>'
+            )).join('') +
+            '</div>'
+        );
+    }
+
+    function paintSegmented(id, value) {
+        const root = $(id);
+        if (!root) return;
+        root.querySelectorAll('button[data-value]').forEach((button) => {
+            button.classList.toggle('active', button.dataset.value === String(value));
+        });
+    }
+
+    // ------------------------------------------------------------ 指令列表
+
+    function stateChip(item) {
+        if (item.type === 'toggle') {
+            return '<span class="row-state' + (item.value ? ' on' : '') + '">' +
+                (item.value ? '已开启' : '已关闭') + '</span>';
+        }
+        if (item.type === 'slider') {
+            return '<span class="row-state">' + esc(item.value) + esc(item.unit || '') + '</span>';
+        }
+        return '';
+    }
+
+    function renderList() {
+        const root = $('action-list');
+
+        if (!state.items.length) {
+            root.innerHTML = '<div class="empty">还没有指令。<br />点右上角「新建」加一条。</div>';
+            return;
+        }
+
+        root.innerHTML = state.items.map((item) => (
+            '<div class="row' + (item.action_id === state.selectedId ? ' active' : '') + '" ' +
+            'data-id="' + esc(item.action_id) + '">' +
+            '<span class="row-grip">' + icon('grip-vertical') + '</span>' +
+            '<span class="row-icon" ' + toneVars(item) + '>' + icon(item.icon) + '</span>' +
+            '<span class="row-main">' +
+            '  <span class="row-title">' + esc(item.title || '未命名') + '</span>' +
+            '  <span class="row-sub">' + esc(item.subtitle || '没有说明') + '</span>' +
+            '</span>' +
+            stateChip(item) +
+            '</div>'
+        )).join('');
+    }
+
+    function bindList() {
+        const root = $('action-list');
+        let drag = null;
+        let lastDragAt = 0;
+
+        root.addEventListener('click', (event) => {
+            if (Date.now() - lastDragAt < 250) return;
+            const row = event.target.closest('.row');
+            if (row) select(row.dataset.id);
+        });
+
+        // 自己实现拖动：比浏览器原生 drag 更稳，也不会出现半透明的拖影。
+        root.addEventListener('pointerdown', (event) => {
+            if (event.button !== 0) return;
+            const row = event.target.closest('.row');
+            if (!row) return;
+            drag = { row: row, startY: event.clientY, moved: false };
+        });
+
+        window.addEventListener('pointermove', (event) => {
+            if (!drag) return;
+            if (!drag.moved) {
+                if (Math.abs(event.clientY - drag.startY) < 4) return;
+                drag.moved = true;
+                state.dragging = drag.row.dataset.id;
+                drag.row.classList.add('dragging');
+                document.body.classList.add('dragging');
+            }
+            event.preventDefault();
+            const others = Array.from(root.querySelectorAll('.row:not(.dragging)'));
+            const below = others.find((row) => {
+                const box = row.getBoundingClientRect();
+                return event.clientY < box.top + box.height / 2;
+            });
+            if (below) root.insertBefore(drag.row, below);
+            else root.appendChild(drag.row);
+        });
+
+        window.addEventListener('pointerup', () => {
+            if (!drag) return;
+            const moved = drag.moved;
+            drag.row.classList.remove('dragging');
+            document.body.classList.remove('dragging');
+            drag = null;
+            state.dragging = null;
+            if (moved) {
+                lastDragAt = Date.now();
+                applyOrder(root);
+            }
+        });
+
+        window.addEventListener('pointercancel', () => {
+            if (!drag) return;
+            drag.row.classList.remove('dragging');
+            document.body.classList.remove('dragging');
+            drag = null;
+            state.dragging = null;
+        });
+    }
+
+    function applyOrder(root) {
+        const order = Array.from(root.querySelectorAll('.row')).map((row) => row.dataset.id);
+        if (order.length !== state.items.length) return;
+        const byId = new Map(state.items.map((item) => [item.action_id, item]));
+        const before = state.items.map((item) => item.action_id).join('|');
+        state.items = order.map((id) => byId.get(id)).filter(Boolean);
+        if (state.items.map((item) => item.action_id).join('|') !== before) {
+            markDirty(true);
+            renderPreview();
+        }
+        renderList();
+    }
+
+    // ------------------------------------------------------------ 手机预览
+
+    function cardMarkup(item) {
+        const wide = item.span === 2;
+        const picked = item.action_id === state.selectedId;
+        const min = num(item.min, 0);
+        const max = num(item.max, 100);
+        const value = num(item.value, min);
+        const fill = max > min ? Math.round(((value - min) / (max - min)) * 100) : 50;
+
+        let corner = '<span class="card-chevron">' + icon('chevron-right') + '</span>';
+        if (item.type === 'toggle') {
+            corner = '<span class="card-switch' + (value ? ' on' : '') + '"></span>';
+        } else if (item.type === 'slider') {
+            corner = '<span class="card-value">' + esc(value) + esc(item.unit || '') + '</span>';
+        } else if (item.require_confirm) {
+            corner = '<span class="card-flag">需确认</span>';
+        }
+
+        return (
+            '<div class="card' + (wide ? ' wide' : '') + (picked ? ' picked' : '') + '">' +
+            '<div class="card-top">' +
+            '  <span class="card-icon" ' + toneVars(item) + '>' + icon(item.icon) + '</span>' +
+            corner +
+            '</div>' +
+            '<div>' +
+            '  <div class="card-title">' + esc(item.title || '未命名') + '</div>' +
+            '  <div class="card-sub">' + esc(item.subtitle || '') + '</div>' +
+            '</div>' +
+            (item.type === 'slider' ? '<div class="card-bar" style="--fill:' + fill + '%"></div>' : '') +
+            '</div>'
+        );
+    }
+
+    function renderPreview() {
+        const grid = $('preview-grid');
+        $('preview-count').textContent = state.items.length + ' 条';
+
+        if (!state.items.length) {
+            grid.innerHTML = '<div class="card placeholder">这里会出现你的指令</div>';
+        } else {
+            grid.innerHTML = state.items.map(cardMarkup).join('');
+        }
+
+        $('preview-host').textContent = state.serverName || '我的电脑';
+        $('preview-clock').textContent = new Date().toTimeString().slice(0, 5);
+        $('preview-dot').innerHTML = icon('laptop');
+    }
+
+    // ------------------------------------------------------------ 表单骨架
+
+    function renderForm() {
+        const item = current();
+        $('form-empty').classList.toggle('hidden', !!item);
+        $('form-fields').classList.toggle('hidden', !item);
+        $('btn-delete').disabled = !item;
+        if (!item) return;
+
+        $('f-title').value = item.title || '';
+        $('f-subtitle').value = item.subtitle || '';
+        $('icon-name').textContent = ICON_LABEL[item.icon] || '未选择';
+        $('icon-preview').innerHTML = icon(item.icon);
+        applyAccent(item);
+
+        renderAccents(item);
+        paintSegmented('f-type', item.type || 'button');
+        paintSegmented('f-width', item.span === 2 ? '2' : '1');
+        renderExec(item);
+        renderSafety(item);
+    }
+
+    function hexToSoft(hex) {
+        const value = hex.replace('#', '');
+        const r = parseInt(value.slice(0, 2), 16);
+        const g = parseInt(value.slice(2, 4), 16);
+        const b = parseInt(value.slice(4, 6), 16);
+        return 'rgba(' + r + ',' + g + ',' + b + ',0.1)';
+    }
+
+    function renderAccents(item) {
+        const hex = accentHex(item);
+        const custom = isHex(tone(item)) && PRESETS.indexOf(hex) < 0;
+
+        $('f-accent').innerHTML = PRESETS.map((color) => (
+            '<button type="button" class="swatch' + (color === hex ? ' active' : '') + '" ' +
+            'data-hex="' + color + '" style="--c:' + color + '" ' +
+            'aria-label="' + color + '" title="' + color + '"></button>'
+        )).join('') +
+            '<label class="swatch swatch-pick' + (custom ? ' active' : '') + '" id="f-color-tile" ' +
+            'style="--c:' + hex + '" title="自定义颜色">' +
+            icon('plus') +
+            '<input type="color" id="f-color" value="' + hex + '" aria-label="选择颜色" />' +
+            '</label>';
+
+        $('f-color').value = hex;
+    }
+
+    function applyAccent(item) {
+        const hex = accentHex(item);
+        const preview = $('icon-preview');
+        preview.className = 'icon-preview';
+        preview.style.setProperty('--tone', hex);
+        preview.style.background = hexToSoft(hex);
+    }
+
+    // ------------------------------------------------------------ 执行设置
+
+    function cmdBlock(options) {
+        return (
+            '<div class="field' + (options.wide ? ' span-2' : '') + '">' +
+            (options.label
+                ? '<span class="label" data-help="' + esc(options.help) + '">' + esc(options.label) + '</span>'
+                : '') +
+            '<div class="cmd-box">' +
+            '<textarea class="cmd" id="cmd-' + options.key + '" data-key="' + options.key + '" ' +
+            'spellcheck="false" placeholder="' + esc(options.placeholder) + '"></textarea>' +
+            '<div class="cmd-bar">' +
+            '<span class="cmd-note">' + esc(options.note || '') + '</span>' +
+            '<button class="btn-test" type="button" data-test="' + options.key + '">' +
+            icon('play') + '<span>测试</span></button>' +
+            '</div>' +
+            '</div>' +
+            '<div class="test-out hidden" id="out-' + options.key + '"></div>' +
+            '</div>'
+        );
+    }
+
+    function inlineItem(label, help, control) {
+        return (
+            '<div class="inline-item">' +
+            '<span class="label"' + (help ? ' data-help="' + esc(help) + '"' : '') + '>' + esc(label) + '</span>' +
+            control +
+            '</div>'
+        );
+    }
+
+    function runRow(item) {
+        const shell = item._shell === 'powershell' ? 'powershell' : 'cmd';
+        const waiting = item._wait ? 'wait' : 'launch';
+        const hidden = item._hidden === false ? 'normal' : 'hidden';
+
+        let markup = '';
+
+        if (item.type === 'toggle') {
+            markup += inlineItem('当前状态',
+                '每执行一次自动翻转，记在这台电脑上，手机重连后照样对得上。',
+                '<div class="inline-switch">' +
+                '<button class="switch" id="f-value" role="switch" aria-checked="' +
+                (item.value ? 'true' : 'false') + '"></button>' +
+                '<span class="switch-word">' + (item.value ? '已开启' : '已关闭') + '</span>' +
+                '</div>');
+        }
+
+        markup += inlineItem('运行环境',
+            'cmd 适合一行系统命令；PowerShell 适合要多步处理的脚本。',
+            segmentedMarkup('f-shell', [
+                { value: 'cmd', label: 'cmd' },
+                { value: 'powershell', label: 'PowerShell' },
+            ], shell, 'sm', false));
+
+        markup += inlineItem('运行方式',
+            '启动即走：命令发出就结束，适合打开程序。等待完成：等它真的跑完并拿到退出码，' +
+            '适合关机、脚本这类要确认结果的命令。',
+            segmentedMarkup('f-mode', [
+                { value: 'launch', label: '启动即走' },
+                { value: 'wait', label: '等待完成' },
+            ], waiting, 'sm', false));
+
+        markup += inlineItem('终端窗口',
+            '隐藏：不闪黑窗口。显示：命令自己弹窗，调试时能看清报错。',
+            segmentedMarkup('f-window', [
+                { value: 'hidden', label: '隐藏' },
+                { value: 'normal', label: '显示' },
+            ], hidden, 'sm', false));
+
+        markup += inlineItem('安全确认',
+            '打开后，手机上执行前先弹一次确认框，点「确定」才执行。',
+            '<div class="inline-switch">' +
+            '<button class="switch" id="f-confirm" role="switch" aria-checked="' +
+            (item.require_confirm ? 'true' : 'false') + '"></button>' +
+            '</div>');
+
+        markup +=
+            '<div class="inline-item' + (item.require_confirm ? '' : ' hidden') + '" id="confirm-msg-item">' +
+            '<span class="label">确认文案</span>' +
+            '<input class="input inline-input" id="f-confirm-msg" maxlength="40" placeholder="确定要关机吗？" />' +
+            '</div>';
+
+        return '<div class="inline-row span-2">' + markup + '</div>' +
+            '<div class="warn-strip span-2 hidden" id="warn-strip"></div>';
+    }
+
+    function renderExec(item) {
+        const body = $('exec-body');
+        let markup = '<div class="group-grid">';
+
+        if (item.type === 'toggle') {
+            markup += cmdBlock({
+                key: 'on', label: '打开时执行',
+                help: '开关从「关」拨到「开」时，电脑跑的这条命令。',
+                placeholder: 'start "" "D:\\Tools\\light.exe" --on',
+            });
+            markup += cmdBlock({
+                key: 'off', label: '关闭时执行',
+                help: '开关从「开」拨到「关」时，电脑跑的这条命令。',
+                placeholder: 'start "" "D:\\Tools\\light.exe" --off',
+            });
+        } else if (item.type === 'slider') {
+            markup += cmdBlock({
+                key: 'exec', label: '命令', wide: true,
+                help: '拖动滑块时电脑跑这条命令。写 {value} 的位置会换成当前数值。',
+                placeholder: '"D:\\Tools\\monitor.exe" --brightness {value}',
+                note: '{value} 换成 ' + num(item.min, 0) + '–' + num(item.max, 100) + ' 之间的数值',
+            });
+            markup +=
+                '<div class="field span-2">' +
+                '<div class="range-grid">' +
+                '  <div><span class="label" data-help="滑块最左端是多少。">最小值</span>' +
+                '    <input class="input" type="number" data-field="min" value="' + num(item.min, 0) + '" /></div>' +
+                '  <div><span class="label" data-help="滑块最右端是多少。">最大值</span>' +
+                '    <input class="input" type="number" data-field="max" value="' + num(item.max, 100) + '" /></div>' +
+                '  <div><span class="label" data-help="每拖一格跳多少。1 最顺，10 最省事。">步长</span>' +
+                '    <input class="input" type="number" data-field="step" min="1" value="' + num(item.step, 1) + '" /></div>' +
+                '  <div><span class="label" data-help="数值后面跟的单位，比如 % 或 dB，可以不填。">单位</span>' +
+                '    <input class="input" data-field="unit" maxlength="6" value="' + esc(item.unit || '') + '" /></div>' +
+                '  <div><span class="label" data-help="测试命令时用的数值，也决定手机第一次显示多少。">当前数值</span>' +
+                '    <input class="input" type="number" data-field="value" value="' + num(item.value, 50) + '" /></div>' +
+                '</div>' +
+                '</div>';
+        } else {
+            markup += cmdBlock({
+                key: 'exec', label: '命令', wide: true,
+                help: '手机按下按钮后，电脑跑的这条命令。',
+                placeholder: 'shutdown /s /t 10',
+            });
+        }
+
+        markup += runRow(item);
+        markup += '</div>';
+
+        body.innerHTML = markup;
+
+        const fields = { exec: '_exec', on: '_exec_on', off: '_exec_off' };
+        Object.keys(fields).forEach((key) => {
+            const node = $('cmd-' + key);
+            if (node) node.value = item[fields[key]] || '';
+        });
+    }
+
+    function renderSafety(item) {
+        const input = $('f-confirm-msg');
+        if (input) input.value = item.confirm_msg || '';
+
+        const warn = $('warn-strip');
+        if (!warn) return;
+        const sliderOff = item.type === 'slider' && !item.require_confirm;
+        warn.classList.toggle('hidden', !sliderOff);
+        warn.textContent = '滑块每拖一次都会执行一次命令。关掉确认后，拖到一半松手的数值也会直接执行。';
+    }
+
+    // ------------------------------------------------------------ 测试
+
+    function sampleValue(item, key) {
+        if (item.type === 'slider') {
+            const field = document.querySelector('[data-field="value"]');
+            return num(field ? field.value : item.value, 50);
+        }
+        if (item.type === 'toggle') return key === 'off' ? 0 : 1;
+        return 0;
+    }
+
+    async function runTest(button) {
+        const item = current();
+        if (!item) return;
+
+        const key = button.dataset.test;
+        const field = $('cmd-' + key);
+        const command = (field ? field.value : '').trim();
+        const out = $('out-' + key);
+        if (!command) {
+            toast('先写命令，再点测试');
+            if (field) field.focus();
+            return;
+        }
+
+        const rendered = command.replace(/\{value\}/g, String(sampleValue(item, key)));
+        out.classList.remove('hidden');
+        out.className = 'test-out running';
+        out.innerHTML = '<div class="test-head">正在执行</div>';
+        button.disabled = true;
+
+        try {
+            const response = await fetch(API.test, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-HanDeck-Editor': '1' },
+                body: JSON.stringify({
+                    command: rendered,
+                    shell: item._shell === 'powershell' ? 'powershell' : 'cmd',
+                }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.detail || ('HTTP ' + response.status));
+            paintTestResult(out, data);
+        } catch (error) {
+            out.className = 'test-out fail';
+            out.innerHTML =
+                '<div class="test-head">没跑起来</div>' +
+                '<pre class="test-body">' + esc(error.message || String(error)) + '</pre>';
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    function paintTestResult(out, data) {
+        if (data.timed_out) {
+            out.className = 'test-out fail';
+            out.innerHTML =
+                '<div class="test-head">超过 ' + num(data.timeout, 10) + ' 秒还没结束</div>' +
+                '<div class="test-empty">命令可能还在后台跑，或者它在等一个不会来的输入。' +
+                '确认它真的能自己退出，再把它放进指令。</div>';
+            return;
+        }
+
+        const ok = data.returncode === 0;
+        const output = [data.stdout, data.stderr].filter((part) => part && part.trim()).join('\n').trim();
+        out.className = 'test-out ' + (ok ? 'ok' : 'fail');
+        out.innerHTML =
+            '<div class="test-head">' + (ok ? '跑通了' : '命令返回了错误') +
+            ' · 退出码 ' + esc(data.returncode) + ' · ' + esc(data.duration_ms) + ' 毫秒</div>' +
+            (output
+                ? '<pre class="test-body">' + esc(output) + '</pre>'
+                : '<div class="test-empty">命令跑完了，没有输出。</div>');
+    }
+
+    // ------------------------------------------------------------ 选中 / 新建 / 删除
+
+    function select(id) {
+        if (state.selectedId === id) return;
+        state.selectedId = id;
+        closeIconPop();
+        renderList();
+        renderForm();
+        renderPreview();
+    }
+
+    function addItem() {
+        const item = {
+            action_id: newId(),
+            title: '新指令',
+            subtitle: '',
+            icon: 'zap',
+            accent: 'blue',
+            type: 'button',
+            span: 1,
+            require_confirm: false,
+            confirm_msg: '',
+            _exec: '',
+            _exec_on: '',
+            _exec_off: '',
+            _shell: 'cmd',
+            _wait: false,
+            _hidden: true,
+            min: 0,
+            max: 100,
+            step: 1,
+            unit: '',
+            value: false,
+        };
+        state.items.push(item);
+        state.selectedId = item.action_id;
+        markDirty(true);
+        renderList();
+        renderForm();
+        renderPreview();
+        const title = $('f-title');
+        title.focus();
+        title.select();
+    }
+
+    function deleteItem() {
+        const item = current();
+        if (!item) return;
+        if (!window.confirm('删除「' + (item.title || '未命名') + '」？手机上的这张卡片会一起消失。')) return;
+        state.items = state.items.filter((entry) => entry.action_id !== item.action_id);
+        state.selectedId = state.items.length ? state.items[0].action_id : null;
+        markDirty(true);
+        renderList();
+        renderForm();
+        renderPreview();
+    }
+
+    // ------------------------------------------------------------ 保存
+
+    function sanitize(item) {
+        const out = {
+            action_id: item.action_id,
+            title: (item.title || '').trim() || '未命名',
+            subtitle: (item.subtitle || '').trim(),
+            icon: item.icon || 'circle',
+            accent: tone(item),
+            type: item.type || 'button',
+            span: item.span === 2 ? 2 : 1,
+            require_confirm: !!item.require_confirm,
+        };
+        if (item.require_confirm) {
+            out.confirm_msg = (item.confirm_msg || '').trim() || ('确定要执行「' + out.title + '」吗？');
+        }
+        if (item._handler) out._handler = item._handler;
+
+        if (out.type === 'toggle') {
+            out._exec_on = (item._exec_on || '').trim();
+            out._exec_off = (item._exec_off || '').trim();
+            out.value = !!item.value;
+        } else {
+            out._exec = (item._exec || '').trim();
+        }
+
+        if (out.type === 'slider') {
+            out.min = num(item.min, 0);
+            out.max = num(item.max, 100);
+            out.step = Math.max(1, num(item.step, 1));
+            out.unit = (item.unit || '').trim();
+            out.value = num(item.value, out.min);
+        }
+
+        out._shell = item._shell === 'powershell' ? 'powershell' : 'cmd';
+        out._wait = !!item._wait;
+        out._hidden = item._hidden !== false;
+        return out;
+    }
+
+    function validate() {
+        for (const item of state.items) {
+            if (!(item.title || '').trim()) {
+                select(item.action_id);
+                toast('有一条指令还没有标题');
+                return false;
+            }
+            if (item._handler) continue;
+            if (item.type === 'toggle') {
+                if (!(item._exec_on || '').trim() && !(item._exec_off || '').trim()) {
+                    select(item.action_id);
+                    toast('「' + item.title + '」还没写命令');
+                    return false;
+                }
+            } else if (!(item._exec || '').trim()) {
+                select(item.action_id);
+                toast('「' + item.title + '」还没写命令');
+                return false;
+            }
+            if (item.type === 'slider' && num(item.max, 100) <= num(item.min, 0)) {
+                select(item.action_id);
+                toast('「' + item.title + '」的最大值要比最小值大');
+                return false;
+            }
+        }
+        return true;
+    }
+
+    async function save() {
+        if (!validate()) return;
+        const button = $('btn-save');
+        button.disabled = true;
+        try {
+            const response = await fetch(API.save, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json', 'X-HanDeck-Editor': '1' },
+                body: JSON.stringify({ items: state.items.map(sanitize) }),
+            });
+            if (!response.ok) {
+                const detail = await response.json().catch(() => ({}));
+                throw new Error(detail.detail || ('HTTP ' + response.status));
+            }
+            const data = await response.json();
+            state.items = data.items || state.items;
+            if (!current() && state.items.length) state.selectedId = state.items[0].action_id;
+            markDirty(false);
+            renderList();
+            renderForm();
+            renderPreview();
+            toast('已保存，手机上会立刻换成新的');
+        } catch (error) {
+            markDirty(true);
+            toast('保存失败：' + (error.message || error));
+        } finally {
+            button.disabled = !state.dirty;
+        }
+    }
+
+    // ------------------------------------------------------------ 图标选择
+
+    function renderIconGroups(keyword) {
+        const search = (keyword || '').trim().toLowerCase();
+        const root = $('icon-groups');
+        const item = current();
+        const active = item ? item.icon : null;
+        let matched = 0;
+        root.innerHTML = '';
+
+        ICON_GROUPS.forEach((group) => {
+            const hits = group.icons.filter(([name, label]) => (
+                !search || name.toLowerCase().includes(search) || label.includes(search)
+            ));
+            if (!hits.length) return;
+            matched += hits.length;
+
+            const title = document.createElement('div');
+            title.className = 'icon-group-name';
+            title.textContent = group.name;
+            root.appendChild(title);
+
+            const grid = document.createElement('div');
+            grid.className = 'icon-grid';
+            hits.forEach(([name, label]) => {
+                const cell = document.createElement('button');
+                cell.type = 'button';
+                cell.className = 'icon-cell' + (name === active ? ' active' : '');
+                cell.setAttribute('aria-label', label);
+                cell.innerHTML = icon(name);
+                cell.addEventListener('click', () => pickIcon(name));
+                grid.appendChild(cell);
+            });
+            root.appendChild(grid);
+        });
+
+        if (!matched) {
+            root.innerHTML = '<div class="empty">没有叫这个名字的图标</div>';
+        }
+    }
+
+    function pickIcon(name) {
+        const item = current();
+        if (!item) return;
+        item.icon = name;
+        markDirty(true);
+        closeIconPop();
+        renderList();
+        renderForm();
+        renderPreview();
+    }
+
+    function openIconPop() {
+        const pop = $('icon-pop');
+        const trigger = $('icon-trigger').getBoundingClientRect();
+        pop.classList.remove('hidden');
+        $('icon-search').value = '';
+        renderIconGroups('');
+
+        const box = pop.getBoundingClientRect();
+        let left = trigger.left;
+        let top = trigger.bottom + 10;
+        if (left + box.width > window.innerWidth - 16) left = window.innerWidth - box.width - 16;
+        if (top + box.height > window.innerHeight - 16) top = trigger.top - box.height - 10;
+        pop.style.left = Math.max(16, Math.round(left)) + 'px';
+        pop.style.top = Math.max(16, Math.round(top)) + 'px';
+
+        setTimeout(() => $('icon-search').focus(), 30);
+    }
+
+    function closeIconPop() {
+        const pop = $('icon-pop');
+        pop.classList.add('hidden');
+        pop.style.left = '';
+        pop.style.top = '';
+    }
+
+    // ------------------------------------------------------------ 悬浮说明
+
+    function initTips() {
+        const tip = $('tip');
+        let timer = null;
+
+        function place(node) {
+            const anchor = node.getBoundingClientRect();
+            const box = tip.getBoundingClientRect();
+            let left = anchor.left;
+            let top = anchor.top - box.height - 8;
+            if (top < 12) top = anchor.bottom + 10;
+            if (left + box.width > window.innerWidth - 12) left = window.innerWidth - box.width - 12;
+            tip.style.left = Math.max(12, Math.round(left)) + 'px';
+            tip.style.top = Math.max(12, Math.round(top)) + 'px';
+        }
+
+        function hide() {
+            clearTimeout(timer);
+            timer = null;
+            tip.classList.remove('show');
+        }
+
+        document.addEventListener('mouseover', (event) => {
+            const node = event.target.closest('[data-help]');
+            if (!node) return;
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                tip.textContent = node.dataset.help;
+                tip.classList.add('show');
+                place(node);
+            }, 260);
+        });
+
+        document.addEventListener('mouseout', (event) => {
+            if (event.target.closest('[data-help]')) hide();
+        });
+
+        window.addEventListener('scroll', hide, true);
+        window.addEventListener('resize', hide);
+    }
+
+    // ------------------------------------------------------------ 事件绑定
+
+    function bindForm() {
+        $('f-title').addEventListener('input', (event) => {
+            const item = current();
+            if (!item) return;
+            item.title = event.target.value;
+            markDirty(true);
+            renderList();
+            renderPreview();
+        });
+
+        $('f-subtitle').addEventListener('input', (event) => {
+            const item = current();
+            if (!item) return;
+            item.subtitle = event.target.value;
+            markDirty(true);
+            renderList();
+            renderPreview();
+        });
+
+        $('f-accent').addEventListener('click', (event) => {
+            const button = event.target.closest('[data-hex]');
+            const item = current();
+            if (!button || !item) return;
+            item.accent = button.dataset.hex;
+            markDirty(true);
+            renderAccents(item);
+            applyAccent(item);
+            renderList();
+            renderPreview();
+        });
+
+        // 系统调色板：拖动时实时跟着变，关掉对话框再统一刷新一遍。
+        $('f-accent').addEventListener('input', (event) => {
+            if (event.target.id !== 'f-color') return;
+            const item = current();
+            if (!item) return;
+            item.accent = event.target.value.toLowerCase();
+            markDirty(true);
+
+            $('f-accent').querySelectorAll('.swatch').forEach((node) => node.classList.remove('active'));
+            const tile = $('f-color-tile');
+            tile.classList.add('active');
+            tile.style.setProperty('--c', item.accent);
+
+            applyAccent(item);
+            renderList();
+            renderPreview();
+        });
+
+        $('f-type').addEventListener('click', (event) => {
+            const button = event.target.closest('button[data-value]');
+            const item = current();
+            if (!button || !item) return;
+            const next = button.dataset.value;
+            if (next === item.type) return;
+
+            item.type = next;
+            if (next === 'slider') {
+                item.require_confirm = true;
+                if (item.span !== 2) item.span = 2;
+                if (typeof item.value !== 'number') item.value = 50;
+            }
+            if (next === 'toggle' && typeof item.value !== 'boolean') item.value = false;
+
+            markDirty(true);
+            renderList();
+            renderForm();
+            renderPreview();
+        });
+
+        $('f-width').addEventListener('click', (event) => {
+            const button = event.target.closest('button[data-value]');
+            const item = current();
+            if (!button || !item) return;
+            item.span = button.dataset.value === '2' ? 2 : 1;
+            markDirty(true);
+            paintSegmented('f-width', item.span);
+            renderPreview();
+        });
+
+        // 执行区是整块重绘的，用事件委托接住里面所有交互
+        const exec = $('exec-body');
+
+        exec.addEventListener('input', (event) => {
+            const item = current();
+            if (!item) return;
+
+            const textarea = event.target.closest('textarea.cmd');
+            if (textarea) {
+                const map = { exec: '_exec', on: '_exec_on', off: '_exec_off' };
+                item[map[textarea.dataset.key]] = textarea.value;
+                markDirty(true);
+                return;
+            }
+
+            if (event.target.id === 'f-confirm-msg') {
+                item.confirm_msg = event.target.value;
+                markDirty(true);
+                return;
+            }
+
+            const field = event.target.closest('[data-field]');
+            if (field) {
+                const key = field.dataset.field;
+                if (key === 'unit') {
+                    item.unit = field.value;
+                } else {
+                    item[key] = num(field.value, item[key]);
+                }
+                markDirty(true);
+                renderPreview();
+                renderList();
+            }
+        });
+
+        exec.addEventListener('click', (event) => {
+            const test = event.target.closest('[data-test]');
+            if (test) {
+                runTest(test);
+                return;
+            }
+
+            const item = current();
+            if (!item) return;
+
+            if (event.target.closest('#f-value')) {
+                item.value = !item.value;
+                markDirty(true);
+                renderExec(item);
+                renderList();
+                renderPreview();
+                return;
+            }
+
+            const confirmSwitch = event.target.closest('#f-confirm');
+            if (confirmSwitch) {
+                item.require_confirm = !item.require_confirm;
+                confirmSwitch.setAttribute('aria-checked', item.require_confirm ? 'true' : 'false');
+                $('confirm-msg-item').classList.toggle('hidden', !item.require_confirm);
+                markDirty(true);
+                renderSafety(item);
+                renderList();
+                renderPreview();
+                return;
+            }
+
+            const segment = event.target.closest('.segmented button[data-value]');
+            if (!segment) return;
+            const group = segment.parentElement;
+            const value = segment.dataset.value;
+
+            if (group.id === 'f-shell') {
+                item._shell = value;
+            } else if (group.id === 'f-mode') {
+                item._wait = value === 'wait';
+            } else if (group.id === 'f-window') {
+                item._hidden = value !== 'normal';
+            } else {
+                return;
+            }
+            markDirty(true);
+            paintSegmented(group.id, value);
+        });
+
+        // 图标
+        $('icon-trigger').addEventListener('click', openIconPop);
+        $('icon-search').addEventListener('input', (event) => renderIconGroups(event.target.value));
+        window.addEventListener('scroll', () => {
+            if (!$('icon-pop').classList.contains('hidden')) closeIconPop();
+        }, true);
+        window.addEventListener('resize', closeIconPop);
+        document.addEventListener('click', (event) => {
+            const pop = $('icon-pop');
+            if (pop.classList.contains('hidden')) return;
+            if (pop.contains(event.target) || $('icon-trigger').contains(event.target)) return;
+            closeIconPop();
+        });
+
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') closeIconPop();
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+                event.preventDefault();
+                if (state.dirty) save();
+            }
+        });
+
+        $('btn-add').addEventListener('click', addItem);
+        $('btn-delete').addEventListener('click', deleteItem);
+        $('btn-save').addEventListener('click', save);
+    }
+
+    function paintStatic() {
+        $('brand-mark').innerHTML = icon('layout-grid');
+        $('name-pencil').innerHTML = icon('pencil');
+        $('btn-save-icon').innerHTML = icon('check');
+        $('btn-add-icon').innerHTML = icon('plus');
+        $('btn-delete-icon').innerHTML = icon('trash-2');
+    }
+
+    // ------------------------------------------------------------ 拖动改列宽
+
+    const COL_KEY = 'handeck_editor_col_a';
+
+    function bindGutter() {
+        const gutter = $('gutter');
+        const listPanel = $('list-panel');
+        const root = document.documentElement;
+        let startX = 0;
+        let startWidth = 0;
+        let moving = false;
+
+        try {
+            const saved = localStorage.getItem(COL_KEY);
+            if (saved) root.style.setProperty('--col-a', saved);
+        } catch (error) {
+            /* 隐私模式下拿不到 localStorage，用默认宽度 */
+        }
+
+        gutter.addEventListener('pointerdown', (event) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            moving = true;
+            startX = event.clientX;
+            startWidth = listPanel.getBoundingClientRect().width;
+            gutter.setPointerCapture(event.pointerId);
+            document.body.classList.add('resizing');
+        });
+
+        gutter.addEventListener('pointermove', (event) => {
+            if (!moving) return;
+            const next = Math.round(startWidth + event.clientX - startX);
+            root.style.setProperty('--col-a', Math.min(900, Math.max(240, next)) + 'px');
+        });
+
+        function stop() {
+            if (!moving) return;
+            moving = false;
+            document.body.classList.remove('resizing');
+            try {
+                localStorage.setItem(COL_KEY, root.style.getPropertyValue('--col-a'));
+            } catch (error) {
+                /* 存不下就算了，下次还是默认宽度 */
+            }
+        }
+
+        gutter.addEventListener('pointerup', stop);
+        gutter.addEventListener('pointercancel', stop);
+    }
+
+    // ------------------------------------------------------------ 设备名
+
+    function showName(text) {
+        $('brand-name').textContent = text || '本机';
+    }
+
+    async function saveName(name) {
+        const previous = state.serverName || '';
+        $('name-input').classList.add('hidden');
+        $('name-btn').classList.remove('hidden');
+
+        if (!name || name === previous) {
+            showName(previous);
+            return;
+        }
+
+        try {
+            const response = await fetch(API.identity, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json', 'X-HanDeck-Editor': '1' },
+                body: JSON.stringify({ name: name }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.detail || ('HTTP ' + response.status));
+            state.serverName = data.name;
+            showName(data.name);
+            renderPreview();
+            toast('设备名改成「' + data.name + '」');
+        } catch (error) {
+            showName(previous);
+            toast('改名失败：' + (error.message || error));
+        }
+    }
+
+    function bindNameEdit() {
+        const button = $('name-btn');
+        const input = $('name-input');
+
+        button.addEventListener('click', () => {
+            input.value = state.serverName || '';
+            button.classList.add('hidden');
+            input.classList.remove('hidden');
+            input.focus();
+            input.select();
+        });
+
+        input.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                input.blur();
+            } else if (event.key === 'Escape') {
+                input.dataset.cancel = '1';
+                input.blur();
+            }
+        });
+
+        input.addEventListener('blur', () => {
+            if (input.classList.contains('hidden')) return;
+            const cancelled = input.dataset.cancel === '1';
+            delete input.dataset.cancel;
+            if (cancelled) {
+                input.classList.add('hidden');
+                button.classList.remove('hidden');
+                showName(state.serverName);
+                return;
+            }
+            saveName(input.value.trim());
+        });
+    }
+
+    // ------------------------------------------------------------ 启动
+
+    async function boot() {
+        paintStatic();
+        initTips();
+        bindList();
+        bindGutter();
+        bindNameEdit();
+        bindForm();
+        markDirty(false);
+
+        try {
+            const response = await fetch(API.state);
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const data = await response.json();
+            state.items = (data.items || []).map((item) => Object.assign({}, item));
+            state.serverName = data.server_name || '';
+            state.selectedId = state.items.length ? state.items[0].action_id : null;
+            showName(state.serverName);
+            $('brand-port').textContent = '端口 ' + data.port;
+        } catch (error) {
+            showName('读取配置失败');
+            $('brand-port').textContent = String(error.message || error);
+        }
+
+        renderList();
+        renderForm();
+        renderPreview();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot);
+    } else {
+        boot();
+    }
+})();

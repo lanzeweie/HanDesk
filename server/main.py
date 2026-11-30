@@ -1,0 +1,514 @@
+"""HanDeck 服务端唯一启动入口。
+
+主线程跑 wx 事件循环（托盘 + 配对窗口 + 编辑器），后台线程跑 uvicorn
+（FastAPI WebSocket）、mDNS 与 watchdog。任何跨线程向 GUI 的通知都走
+`wx.CallAfter`，任何跨线程向网络推送都走 `ws_handler.push_event`。
+
+`--headless` 只用于无桌面环境的联调与 CI：跳过 wx，其余子系统照常启动，
+这样能用 WebSocket 客户端把协议跑通，而不需要真的弹出托盘图标。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import ctypes
+import logging
+import os
+import sys
+import threading
+import time
+from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
+
+import uvicorn
+from fastapi import FastAPI
+
+from config import store
+from discovery.mdns import MDNSService
+from editor.routes import router as editor_router
+from monitor import hw_monitor
+import ws_handler
+from auth import pairing  # noqa: F401 - 保证配对模块在启动时就绪
+
+logger = logging.getLogger("handeck")
+
+MUTEX_NAME = "Global\\HanDeck_Server_SingleInstance_Mutex"
+MUTEX_NAME_HEADLESS = "Global\\HanDeck_Server_SingleInstance_Mutex_Headless"
+LOG_FILE_NAME = "handeck.log"
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUP_COUNT = 3
+SERVER_START_TIMEOUT = 8.0
+
+
+# --------------------------------------------------------------------------- #
+# 单实例互斥
+# --------------------------------------------------------------------------- #
+
+
+class SingleInstanceLock:
+    """Windows 命名互斥体：杜绝用户双击两次导致端口冲突。"""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.handle = None
+        self.already_running = False
+
+    def acquire(self) -> bool:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        self.handle = kernel32.CreateMutexW(None, False, self.name)
+        self.already_running = kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+        return not self.already_running
+
+    def release(self) -> None:
+        if self.handle:
+            try:
+                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(self.handle))
+            except Exception:
+                pass
+            self.handle = None
+
+
+def _notify_already_running(silent: bool) -> None:
+    message = "HanDeck 服务端已在运行中，请查看系统托盘。"
+    if silent:
+        print(message)
+        return
+    try:
+        ctypes.windll.user32.MessageBoxW(0, message, "HanDeck", 0x40)
+    except Exception:
+        print(message)
+
+
+# --------------------------------------------------------------------------- #
+# 日志
+# --------------------------------------------------------------------------- #
+
+
+def setup_logging(*, with_console: bool, level: int = logging.INFO) -> str:
+    os.makedirs(store.DATA_DIR, exist_ok=True)
+    log_path = os.path.join(store.DATA_DIR, LOG_FILE_NAME)
+
+    root = logging.getLogger()
+    root.setLevel(level)
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+
+    formatter = logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
+    )
+    file_handler = RotatingFileHandler(
+        log_path, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUP_COUNT, encoding="utf-8"
+    )
+    file_handler.setFormatter(formatter)
+    root.addHandler(file_handler)
+
+    if with_console:
+        stream = logging.StreamHandler()
+        stream.setFormatter(formatter)
+        root.addHandler(stream)
+
+    # uvicorn 自己也会挂 logger，避免重复输出
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        logging.getLogger(name).handlers = []
+        logging.getLogger(name).propagate = True
+
+    # 这两个库在 5 秒轮询下会刷大量无害噪音（WMI 探测失败、COM 释放细节）
+    logging.getLogger("screen_brightness_control").setLevel(logging.ERROR)
+    logging.getLogger("comtypes").setLevel(logging.WARNING)
+
+    return log_path
+
+
+# --------------------------------------------------------------------------- #
+# orderlist.json 热加载
+# --------------------------------------------------------------------------- #
+
+
+def _build_orderlist_watcher():
+    from watchdog.events import FileSystemEventHandler
+    from watchdog.observers import Observer
+
+    target = os.path.normcase(os.path.abspath(store.ORDERLIST_PATH))
+
+    class OrderlistWatch(FileSystemEventHandler):
+        """编辑器保存 / 手工编辑都会触发；原子替换产生的是 moved/created。"""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._debounce: threading.Timer | None = None
+            self._lock = threading.Lock()
+
+        def on_any_event(self, event) -> None:  # noqa: ANN001 - watchdog 事件
+            if getattr(event, "event_type", "") == "opened":
+                return
+            candidates = [
+                getattr(event, "src_path", "") or "",
+                getattr(event, "dest_path", "") or "",
+            ]
+            if not any(
+                os.path.normcase(os.path.abspath(path)) == target
+                for path in candidates
+                if path
+            ):
+                return
+            with self._lock:
+                if self._debounce is not None:
+                    self._debounce.cancel()
+                self._debounce = threading.Timer(0.35, self._broadcast)
+                self._debounce.daemon = True
+                self._debounce.start()
+
+        @staticmethod
+        def _broadcast() -> None:
+            logger.info("检测到 orderlist.json 变更，广播最新指令列表")
+            ws_handler.push_orderlist()
+
+    observer = Observer()
+    observer.daemon = True
+    observer.schedule(OrderlistWatch(), store.DATA_DIR, recursive=False)
+    return observer
+
+
+# --------------------------------------------------------------------------- #
+# 运行时上下文
+# --------------------------------------------------------------------------- #
+
+
+class AppRuntime:
+    """GUI 与后台子系统之间共享的引用集合。"""
+
+    def __init__(self) -> None:
+        self.mdns = MDNSService()
+        self.server: uvicorn.Server | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.observer = None
+        self.shutting_down = threading.Event()
+        self.port: int | None = None
+
+    @property
+    def effective_port(self) -> int:
+        return int(self.port or store.get_port())
+
+    def online_device_ids(self) -> list[str]:
+        return ws_handler.online_device_ids()
+
+    def refresh_network(self) -> None:
+        """IP 或设备名变化后重播 mDNS（在被调用线程里同步执行）。"""
+        if self.shutting_down.is_set():
+            return
+        ip = store.get_local_ipv4()
+        port = store.get_port()
+        try:
+            self.mdns.ensure_ip(ip, port)
+        except Exception:
+            logger.exception("重播 mDNS 失败")
+
+
+_runtime = AppRuntime()
+
+
+# --------------------------------------------------------------------------- #
+# FastAPI 应用
+# --------------------------------------------------------------------------- #
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    loop = asyncio.get_running_loop()
+    _runtime.loop = loop
+    ws_handler.set_event_loop(loop)
+    hw_monitor.start(loop)
+    logger.info("WebSocket 服务已就绪（端口 %s）", _runtime.effective_port)
+    try:
+        yield
+    finally:
+        hw_monitor.stop()
+
+
+app = FastAPI(title="HanDeck", version=store.SERVER_VERSION, lifespan=_lifespan)
+app.include_router(ws_handler.router)
+app.include_router(editor_router)
+
+
+# --------------------------------------------------------------------------- #
+# 后台服务
+# --------------------------------------------------------------------------- #
+
+
+def _run_uvicorn(port: int) -> None:
+    config = uvicorn.Config(
+        app,
+        host="0.0.0.0",
+        port=port,
+        log_config=None,
+        access_log=False,
+        loop="asyncio",
+    )
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    _runtime.loop = loop
+    _runtime.port = port
+    ws_handler.set_event_loop(loop)
+
+    server = uvicorn.Server(config)
+    _runtime.server = server
+
+    try:
+        loop.run_until_complete(server.serve())
+    except Exception:
+        logger.exception("uvicorn 异常退出")
+    finally:
+        try:
+            loop.close()
+        except Exception:
+            pass
+
+
+def _start_server(port: int | None = None) -> bool:
+    """启动 uvicorn 并等到真正开始监听。
+
+    uvicorn 是先跑 lifespan 再 bind socket，所以必须看 `server.started`；
+    只看 lifespan 完成会把「端口被占用」误判成启动成功。
+    """
+    target_port = int(port if port is not None else store.get_port())
+    thread = threading.Thread(
+        target=_run_uvicorn, args=(target_port,), name="handeck-uvicorn", daemon=True
+    )
+    thread.start()
+
+    deadline = time.monotonic() + SERVER_START_TIMEOUT
+    while time.monotonic() < deadline:
+        server = _runtime.server
+        if server is not None:
+            if getattr(server, "started", False):
+                return True
+            if getattr(server, "should_exit", False):
+                return False
+        if not thread.is_alive():
+            return False
+        time.sleep(0.1)
+    return False
+
+
+# --------------------------------------------------------------------------- #
+# 退出
+# --------------------------------------------------------------------------- #
+
+
+def _perform_shutdown(lock: SingleInstanceLock, tray=None, wx_app=None) -> None:
+    if _runtime.shutting_down.is_set():
+        return
+    _runtime.shutting_down.set()
+    logger.info("开始优雅退出")
+
+    try:
+        ws_handler.schedule_close_all("user_exit")
+    except Exception:
+        logger.exception("广播下线通知失败")
+
+    try:
+        _runtime.mdns.stop()
+    except Exception:
+        logger.exception("停止 mDNS 失败")
+
+    observer = _runtime.observer
+    if observer is not None:
+        try:
+            observer.stop()
+            observer.join(timeout=2)
+        except Exception:
+            logger.exception("停止 watchdog 失败")
+
+    server = _runtime.server
+    if server is not None:
+        server.should_exit = True
+
+    if tray is not None:
+        tray.shutdown()
+
+    lock.release()
+
+    if wx_app is not None:
+        try:
+            wx_app.ExitMainLoop()
+        except Exception:
+            pass
+
+    logger.info("HanDeck 已退出")
+
+
+# --------------------------------------------------------------------------- #
+# 入口
+# --------------------------------------------------------------------------- #
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="HanDeck", description="HanDeck 服务端")
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="不创建托盘与编辑器（仅用于开发联调），其余服务照常启动",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="临时覆盖监听端口（只对本次运行生效，不会写回 id.json）",
+    )
+    parser.add_argument(
+        "--verbose", action="store_true", help="输出 DEBUG 级别日志到控制台"
+    )
+    parser.add_argument(
+        "--pair",
+        choices=["qr", "pin"],
+        default=None,
+        help="启动后立刻开启一次配对会话，把二维码内容或 6 位口令打到控制台（联调用）",
+    )
+    return parser.parse_args(argv)
+
+
+def _configure_stdio() -> None:
+    """让重定向后的控制台输出与日志文件同为 UTF-8，避免中文乱码。"""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is None:
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    _configure_stdio()
+
+    lock = SingleInstanceLock(MUTEX_NAME_HEADLESS if args.headless else MUTEX_NAME)
+    if not lock.acquire():
+        _notify_already_running(args.headless)
+        return 0
+
+    store.init()
+    setup_logging(
+        with_console=args.headless or not getattr(sys, "frozen", False),
+        level=logging.DEBUG if args.verbose else logging.INFO,
+    )
+    logger.info("HanDeck %s 启动（%s）", store.SERVER_VERSION, "headless" if args.headless else "GUI")
+
+    _runtime.observer = None
+    target_port = int(args.port or store.get_port())
+    if not _start_server(target_port):
+        logger.error("启动失败：WebSocket 端口 %s 被占用或被拦截", target_port)
+        if not args.headless:
+            ctypes.windll.user32.MessageBoxW(
+                0,
+                f"WebSocket 端口 {target_port} 启动失败，可能被其他程序占用。",
+                "HanDeck",
+                0x10,
+            )
+        lock.release()
+        return 1
+
+    ws_handler.set_pairing_success_hook(
+        lambda device_id, device_name: wx_call_safely(_notify_pairing_success, device_id, device_name)
+    )
+
+    # mDNS 注册（失败不致命：仍可用 IP + PIN 手动配对）
+    ip = store.get_local_ipv4()
+    port = _runtime.effective_port
+    if not _runtime.mdns.start(ip, port):
+        logger.warning("mDNS 注册失败，手机将无法自动发现本机（可手动输入 IP）")
+
+    try:
+        observer = _build_orderlist_watcher()
+        observer.start()
+        _runtime.observer = observer
+    except Exception:
+        logger.exception("启动 orderlist.json 监听失败，热更新将不可用")
+
+    if args.headless:
+        logger.info("headless 模式：WebSocket 监听 ws://0.0.0.0:%s/ws", port)
+        if args.pair:
+            session = pairing.start(
+                args.pair,
+                ip=ip,
+                port=port,
+                name=store.get_server_name(),
+                mac=store.get_mac_address(),
+            )
+            print(f"HANDECK_PAIR_METHOD={session.method}", flush=True)
+            print(f"HANDECK_PAIR_KEY={session.session_key}", flush=True)
+            if session.method == "pin":
+                print(f"HANDECK_PAIR_PIN={session.pin}", flush=True)
+            else:
+                print(f"HANDECK_PAIR_URL={session.qr_url}", flush=True)
+        try:
+            while not _runtime.shutting_down.is_set():
+                time.sleep(0.5)
+                if _runtime.server is not None and getattr(_runtime.server, "should_exit", False):
+                    break
+        except KeyboardInterrupt:
+            logger.info("收到中断信号")
+        _perform_shutdown(lock)
+        return 0
+
+    try:
+        import wx
+
+        from gui.tray import HanDeckTray
+    except Exception:
+        logger.exception("wxPython 初始化失败，退回 headless 模式")
+        _perform_shutdown(lock)
+        return 1
+
+    wx_app = wx.App(False)
+    tray = HanDeckTray(_runtime, on_exit=lambda: _perform_shutdown(lock, tray, wx_app))
+    _gui_bridge.tray = tray
+    _gui_bridge.app = wx_app
+
+    logger.info("托盘已就绪：%s（ws://%s:%s/ws）", store.get_server_name(), ip, port)
+    wx_app.MainLoop()
+
+    # MainLoop 退出后补齐可能的残留清理
+    _perform_shutdown(lock, tray, wx_app)
+    return 0
+
+
+class _GuiBridge:
+    """从后台线程投递到 GUI 线程的最小桥。"""
+
+    def __init__(self) -> None:
+        self.tray = None
+        self.app = None
+
+
+_gui_bridge = _GuiBridge()
+
+
+def wx_call_safely(func, *args) -> None:
+    """后台线程 → GUI 线程（headless 下静默丢弃）。"""
+    app = _gui_bridge.app
+    if app is None:
+        return
+    try:
+        import wx
+
+        wx.CallAfter(func, *args)
+    except Exception:
+        logger.debug("投递 GUI 消息失败", exc_info=True)
+
+
+def _notify_pairing_success(device_id: str, device_name: str) -> None:
+    tray = _gui_bridge.tray
+    if tray is not None:
+        tray.notify_pairing(device_id, device_name)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

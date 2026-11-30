@@ -1,0 +1,942 @@
+"""WebSocket 连接管理与消息路由（唯一分发枢纽）。
+
+连接生命周期：
+    accept → AUTH_CHALLENGE → (PAIR_HELLO | AUTH_RESPONSE) → 就绪 → 消息路由
+
+安全边界（ARCHITECTURE.md §1 / §7.4）：
+* 网络上流动的只有 `action_id` 与结构化参数，从不出现 shell 字符串；
+* 除高频 HID 帧外，所有帧都必须带合法 `sig` + 新鲜 `ts` + 未用过的 `nonce`，
+  校验失败直接断开连接；
+* `_exec` / `_handler` 只存在于服务端 orderlist.json，永不下发。
+
+线程模型：本模块的收发都在 uvicorn 的 asyncio 循环里；GUI / watchdog /
+hw_monitor 属于其他线程，只能通过 `push_event()` 这类同步包装函数调度回来。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import inspect
+import json
+import logging
+import os
+import shlex
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+from auth import hmac_guard, pairing
+from config import store
+from control import brightness, clipboard, hid, media, volume
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+# 错误码（ErrorCode RFC §8.4）
+CODE_AUTH_SUCCESS = 1000
+CODE_AUTH_CHALLENGE_TIMEOUT = 1001
+CODE_AUTH_HMAC_MISMATCH = 1002
+CODE_DEVICE_NOT_PAIRED = 1003
+CODE_DEVICE_REVOKED = 1004
+CODE_ACTION_NOT_IN_WHITELIST = 2001
+CODE_ACTION_CONFIRM_REQUIRED = 2002
+CODE_ACTION_EXEC_FAILED = 2003
+CODE_TIMESTAMP_OUT_OF_WINDOW = 3001
+CODE_NONCE_REPLAY_DETECTED = 3002
+CODE_SERVER_CLOSING = 4002
+
+AUTH_TIMEOUT_SECONDS = 10
+EXEC_TIMEOUT_SECONDS = 20
+_HANDLER_MODULE_PREFIX = "control."
+
+_loop: asyncio.AbstractEventLoop | None = None
+_pairing_success_hook = None
+
+
+class ActionExecutionError(RuntimeError):
+    """orderlist 动作执行失败。"""
+
+
+def set_event_loop(loop: asyncio.AbstractEventLoop) -> None:
+    """由 main.py 在启动 uvicorn 前注入，供其他线程回推消息。"""
+    global _loop
+    _loop = loop
+
+
+def set_pairing_success_hook(hook) -> None:
+    """配对成功时通知 GUI（例如关闭二维码窗口 + 弹气泡）。"""
+    global _pairing_success_hook
+    _pairing_success_hook = hook
+
+
+def _frame(event: str, payload: dict | None = None, *, status: str = "OK", code: int | None = None) -> dict:
+    frame = {
+        "event": event,
+        "status": status,
+        "payload": payload or {},
+        "ts": int(time.time() * 1000),
+    }
+    if code is not None:
+        frame["code"] = code
+    return frame
+
+
+@dataclass
+class Connection:
+    """一条已 accept 的 WebSocket 及其鉴权状态。"""
+
+    websocket: WebSocket
+    challenge: str
+    device_id: str | None = None
+    device_name: str | None = None
+    session_key: str | None = None
+    nonce_guard: hmac_guard.NonceGuard = field(default_factory=hmac_guard.NonceGuard)
+    authenticated: bool = False
+    connected_at: float = field(default_factory=time.time)
+    _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def send(self, frame: dict) -> None:
+        async with self._send_lock:
+            try:
+                await self.websocket.send_text(json.dumps(frame, ensure_ascii=False))
+            except (RuntimeError, WebSocketDisconnect):
+                pass
+
+
+class ConnectionManager:
+    """device_id → Connection 的在线池。"""
+
+    def __init__(self) -> None:
+        self._active: dict[str, Connection] = {}
+
+    @property
+    def online_ids(self) -> list[str]:
+        return list(self._active.keys())
+
+    def is_online(self, device_id: str) -> bool:
+        return device_id in self._active
+
+    def get(self, device_id: str) -> Connection | None:
+        return self._active.get(device_id)
+
+    def _register(self, conn: Connection) -> None:
+        if not conn.device_id:
+            return
+        previous = self._active.get(conn.device_id)
+        if previous is not None and previous is not conn:
+            # 同一设备重连：旧连接直接让位，避免两条连接抢同一份 state。
+            logger.info("设备 %s 重新连接，关闭旧连接", conn.device_id)
+            asyncio.create_task(self._close_quietly(previous))
+        self._active[conn.device_id] = conn
+
+    def _unregister(self, conn: Connection) -> None:
+        if conn.device_id and self._active.get(conn.device_id) is conn:
+            self._active.pop(conn.device_id, None)
+
+    @staticmethod
+    async def _close_quietly(conn: Connection) -> None:
+        try:
+            await conn.websocket.close(code=1000)
+        except Exception:
+            pass
+
+    async def broadcast(self, frame: dict, *, exclude: str | None = None) -> None:
+        targets = [c for c in self._active.values() if c.device_id != exclude]
+        if not targets:
+            return
+        await asyncio.gather(*(c.send(frame) for c in targets), return_exceptions=True)
+
+    async def disconnect_device(self, device_id: str, reason: str = "revoked") -> None:
+        """编辑器撤销授权：踢掉连接并通知客户端清空本地密钥。"""
+        conn = self._active.pop(device_id, None)
+        if conn is None:
+            return
+        await conn.send(
+            _frame("AUTH_FAIL", {"reason": reason}, status="ERROR", code=CODE_DEVICE_REVOKED)
+        )
+        await self._close_quietly(conn)
+
+    async def close_all(self, reason: str = "user_exit") -> None:
+        """服务端下线：先广播 SERVER_CLOSING，再关闭所有连接。"""
+        if not self._active:
+            return
+        closing = _frame("SERVER_CLOSING", {"reason": reason}, code=CODE_SERVER_CLOSING)
+        await self.broadcast(closing)
+        connections = list(self._active.values())
+        self._active.clear()
+        await asyncio.gather(*(self._close_quietly(c) for c in connections), return_exceptions=True)
+
+
+manager = ConnectionManager()
+
+
+# --------------------------------------------------------------------------- #
+# 硬件状态
+# --------------------------------------------------------------------------- #
+
+
+def _hw_state() -> dict:
+    state: dict = {}
+    try:
+        state.update(volume.snapshot())
+    except Exception as exc:
+        logger.debug("读取音量失败: %s", exc)
+    state.update(brightness.snapshot())
+    return state
+
+
+async def _hw_state_async() -> dict:
+    return await asyncio.to_thread(_hw_state)
+
+
+# --------------------------------------------------------------------------- #
+# orderlist 动作执行（白名单 + 内置 handler / 本地命令）
+# --------------------------------------------------------------------------- #
+
+
+def _import_handler(dotted: str):
+    """只允许 `control.*` 下的内置驱动函数，杜绝配置里写出任意导入。"""
+    if not dotted.startswith(_HANDLER_MODULE_PREFIX) or ".." in dotted:
+        raise ActionExecutionError(f"非法 handler: {dotted}")
+    module_name, _, func_name = dotted.rpartition(".")
+    try:
+        module = importlib.import_module(module_name)
+    except ImportError as exc:
+        raise ActionExecutionError(f"handler 模块不存在: {module_name}") from exc
+    func = getattr(module, func_name, None)
+    if not callable(func):
+        raise ActionExecutionError(f"handler 未实现: {dotted}")
+    return func
+
+
+def _render_command(command: str, value) -> str:
+    """把滑块 / 开关的值插进命令模板。
+
+    值只能是 JSON 标量，否则拒绝 —— 命令模板是本地受信配置，但插值内容是
+    网络来的，必须挡住 `& calc` 这类拼接注入。
+    """
+    if "{value}" not in command:
+        return command
+    if isinstance(value, bool):
+        rendered = "1" if value else "0"
+    elif isinstance(value, (int, float)):
+        rendered = str(value)
+    else:
+        raise ActionExecutionError("命令模板需要数值参数，但收到的值与类型不符")
+    return command.replace("{value}", rendered)
+
+
+_SHELL_META = set("|&<>%^")
+
+
+def _first_token_executable(command: str) -> str | None:
+    """命令首 token 若指向真实存在的程序，返回其路径；复合命令一律返回 None。"""
+    if any(ch in command for ch in _SHELL_META):
+        return None
+    try:
+        tokens = shlex.split(command, posix=False)
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+    first = tokens[0].strip('"')
+    if not first:
+        return None
+    if os.path.isabs(first) or os.sep in first or (os.altsep and os.altsep in first):
+        return first if os.path.isfile(first) else None
+    return shutil.which(first)
+
+
+def _is_gui_subsystem(exe_path: str) -> bool:
+    """读 PE 头 Subsystem：2 = GUI 程序，3 = 控制台程序。"""
+    try:
+        with open(exe_path, "rb") as fh:
+            if fh.read(2) != b"MZ":
+                return False
+            fh.seek(0x3C)
+            pe_offset = int.from_bytes(fh.read(4), "little")
+            fh.seek(pe_offset)
+            if fh.read(4) != b"PE\0\0":
+                return False
+            # 跳过 PE 签名与 20 字节 COFF 头，直达 OptionalHeader.Subsystem
+            fh.seek(pe_offset + 4 + 20 + 68)
+            return int.from_bytes(fh.read(2), "little") == 2
+    except (OSError, ValueError):
+        return False
+
+
+def _should_detach(item: dict, rendered: str) -> bool:
+    """GUI 程序启动后不会自己退出，等它等于永远等不到回执。
+
+    `_wait` 字段可以显式覆盖；没配时按 PE 子系统判断。这样 `taskmgr.exe`
+    这类单实例程序不会再因为第二实例返回 E_ABORT（0x80004004）被误判成失败，
+    也不会在首次启动时把连接卡到 20 秒超时。
+    """
+    if "_wait" in item:
+        return not bool(item["_wait"])
+    exe = _first_token_executable(rendered)
+    return bool(exe and _is_gui_subsystem(exe))
+
+
+def _wrap_command(command: str, shell_kind: str) -> list[str]:
+    """按用户在编辑器里选的环境包装命令（cmd 或 PowerShell）。"""
+    if shell_kind == "powershell":
+        return [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            command,
+        ]
+    return ["cmd.exe", "/c", command]
+
+
+def _launch_detached(command: str, shell_kind: str = "cmd", hidden: bool = True) -> None:
+    """启动即返回。程序找不到时抛 FileNotFoundError，仍然能报给手机。"""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if hidden else 0
+    exe = _first_token_executable(command)
+    if shell_kind != "powershell" and exe:
+        # 直接起程序：走 cmd 的话这个 cmd 会一直挂着等 GUI 程序退出。
+        tokens = shlex.split(command, posix=False)
+        tokens = [t[1:-1] if len(t) > 1 and t[0] == t[-1] == '"' else t for t in tokens]
+        args = [exe] + tokens[1:]
+    else:
+        args = _wrap_command(command, shell_kind)
+    subprocess.Popen(
+        args,
+        creationflags=flags,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )
+
+
+def _spawn_and_wait(
+    command: str, shell_kind: str = "cmd", hidden: bool = True
+) -> subprocess.CompletedProcess:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if hidden else 0
+    return subprocess.run(
+        _wrap_command(command, shell_kind),
+        capture_output=True,
+        timeout=EXEC_TIMEOUT_SECONDS,
+        creationflags=flags,
+    )
+
+
+def _coerce_value(item: dict, raw_value):
+    """按卡片类型校验客户端传回的值。"""
+    item_type = item.get("type")
+    if item_type == "slider":
+        if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+            raise ActionExecutionError("滑块动作需要数值")
+        minimum = item.get("min")
+        maximum = item.get("max")
+        value = float(raw_value)
+        if isinstance(minimum, (int, float)):
+            value = max(float(minimum), value)
+        if isinstance(maximum, (int, float)):
+            value = min(float(maximum), value)
+        return int(value) if float(value).is_integer() else value
+    if item_type == "toggle":
+        if not isinstance(raw_value, bool):
+            raise ActionExecutionError("开关动作需要布尔值")
+        return raw_value
+    return None
+
+
+async def _execute_action(payload: dict) -> dict:
+    action_id = str(payload.get("action_id") or "")
+    item = store.find_action(action_id)
+    if item is None:
+        raise _ActionFailure(
+            "not_in_whitelist",
+            "动作不在白名单内",
+            code=CODE_ACTION_NOT_IN_WHITELIST,
+        )
+
+    if item.get("require_confirm") and payload.get("confirmed") is not True:
+        raise _ActionFailure(
+            "confirm_required",
+            "该动作需要二次确认",
+            code=CODE_ACTION_CONFIRM_REQUIRED,
+        )
+
+    value = _coerce_value(item, payload.get("value"))
+
+    handler_path = item.get("_handler")
+    command = item.get("_exec")
+
+    # 开关的开 / 关各有一条命令，按目标状态选一条跑。
+    if not handler_path and item.get("type") == "toggle":
+        on_command = str(item.get("_exec_on") or "").strip()
+        off_command = str(item.get("_exec_off") or "").strip()
+        if on_command or off_command:
+            command = on_command if value is True else off_command
+            if not command:
+                side = "打开" if value else "关闭"
+                raise _ActionFailure(
+                    "no_backend",
+                    f"这个开关没写{side}时执行的命令",
+                    code=CODE_ACTION_EXEC_FAILED,
+                )
+
+    if handler_path:
+        func = _import_handler(str(handler_path))
+        try:
+            result = func(value)
+            if inspect.isawaitable(result):
+                result = await result
+        except ActionExecutionError:
+            raise
+        except Exception as exc:
+            raise _ActionFailure(
+                "handler_failed", f"动作执行失败：{exc}", code=CODE_ACTION_EXEC_FAILED
+            ) from exc
+        if isinstance(result, bool) and item.get("type") == "toggle":
+            value = result
+        elif isinstance(result, (int, float)) and not isinstance(result, bool) and item.get("type") == "slider":
+            value = result
+    elif command:
+        rendered = _render_command(str(command), value)
+        shell_kind = "powershell" if item.get("_shell") == "powershell" else "cmd"
+        hidden = item.get("_hidden", True) is not False
+        detached = _should_detach(item, rendered)
+        try:
+            if detached:
+                await asyncio.to_thread(_launch_detached, rendered, shell_kind, hidden)
+                completed = None
+            else:
+                completed = await asyncio.to_thread(_spawn_and_wait, rendered, shell_kind, hidden)
+        except subprocess.TimeoutExpired as exc:
+            raise _ActionFailure(
+                "exec_timeout", "命令执行超时", code=CODE_ACTION_EXEC_FAILED
+            ) from exc
+        except OSError as exc:
+            raise _ActionFailure(
+                "exec_failed", f"命令无法启动：{exc}", code=CODE_ACTION_EXEC_FAILED
+            ) from exc
+        if completed is not None and completed.returncode != 0:
+            detail = (completed.stderr or b"").decode(errors="ignore").strip()
+            raise _ActionFailure(
+                "exec_failed",
+                f"命令返回码 {completed.returncode}{('：' + detail) if detail else ''}",
+                code=CODE_ACTION_EXEC_FAILED,
+            )
+    else:
+        raise _ActionFailure(
+            "no_backend", "该动作没有配置执行源", code=CODE_ACTION_EXEC_FAILED
+        )
+
+    # toggle / slider 的真实值写回 orderlist，重连后状态不漂移。
+    # 写盘会触发 watchdog → 广播 ORDERLIST_PUSH，因此这里不再重复推送。
+    if value is not None and item.get("type") in ("toggle", "slider"):
+        if item.get("value") != value:
+            store.update_action_value(action_id, value)
+
+    return {"action_id": action_id, "value": value}
+
+
+class _ActionFailure(Exception):
+    def __init__(self, reason: str, message: str, *, code: int = CODE_ACTION_EXEC_FAILED):
+        super().__init__(message)
+        self.reason = reason
+        self.message = message
+        self.code = code
+
+
+# --------------------------------------------------------------------------- #
+# 单帧路由
+# --------------------------------------------------------------------------- #
+
+
+# 待执行的硬件目标：connection id -> {volume/muted/brightness}
+_pending_hw: dict[int, dict] = {}
+_hw_drain: dict[int, asyncio.Task] = {}
+
+
+async def _handle_hw_set(conn: Connection, payload: dict) -> None:
+    """合并高频硬件目标，只保证「最后一次拖动落点」生效。
+
+    亮度走 DDC/CI，一次写入实测约 130ms；拖动时前端每 65ms 发一帧，
+    逐帧串行执行会让队列越堆越长——松手后系统还在追逐几秒前的中间值
+    （实测停在 87，而手指早就放开在 77）。这里改成覆盖式合并：新目标
+    直接顶掉未执行的旧目标，由单个后台任务顺序执行。
+    """
+    wanted = {
+        key: payload[key]
+        for key in ("volume", "muted", "brightness")
+        if payload.get(key) is not None
+    }
+    if not wanted:
+        return
+
+    key = id(conn)
+    _pending_hw.setdefault(key, {}).update(wanted)
+    task = _hw_drain.get(key)
+    if task is None or task.done():
+        _hw_drain[key] = asyncio.create_task(_drain_hw_set(conn, key))
+
+
+async def _drain_hw_set(conn: Connection, key: int) -> None:
+    try:
+        while True:
+            target = _pending_hw.pop(key, None)
+            if not target:
+                return
+
+            def apply() -> None:
+                if "volume" in target:
+                    volume.set_volume(target["volume"])
+                if "muted" in target:
+                    volume.set_mute(target["muted"])
+                if "brightness" in target:
+                    brightness.set_brightness(target["brightness"])
+
+            try:
+                await asyncio.to_thread(apply)
+            except Exception as exc:
+                logger.warning("HW_SET 执行失败: %s", exc)
+                return
+            # 回推真实生效值：系统可能把 72 映射成 71，不能让滑块停在乐观值上。
+            await conn.send(_frame("HW_STATE_SYNC", await _hw_state_async()))
+    finally:
+        _hw_drain.pop(key, None)
+
+
+async def _handle_action_exec(conn: Connection, payload: dict) -> None:
+    action_id = str(payload.get("action_id") or "")
+    try:
+        result = await _execute_action(payload)
+    except _ActionFailure as failure:
+        logger.info("动作 %s 被拒绝/失败：%s", action_id, failure.message)
+        await conn.send(
+            _frame(
+                "ACTION_FAIL",
+                {"action_id": action_id, "reason": failure.reason, "message": failure.message},
+                status="ERROR",
+                code=failure.code,
+            )
+        )
+        return
+    except ActionExecutionError as exc:
+        # 参数类型不对、handler 路径非法、命令模板要不到数值，都从这里出去。
+        logger.warning("动作 %s 参数或绑定非法：%s", action_id, exc)
+        await conn.send(
+            _frame(
+                "ACTION_FAIL",
+                {"action_id": action_id, "reason": "invalid_action", "message": str(exc)},
+                status="ERROR",
+                code=CODE_ACTION_EXEC_FAILED,
+            )
+        )
+        return
+    await conn.send(_frame("ACTION_DONE", result))
+
+
+async def _handle_media_ctrl(conn: Connection, payload: dict) -> None:
+    try:
+        await media.media_cmd(str(payload.get("cmd") or ""))
+    except ValueError as exc:
+        logger.warning("非法媒体指令: %s", exc)
+        return
+    except Exception as exc:
+        logger.warning("媒体指令执行失败: %s", exc)
+        return
+    await conn.send(_frame("MEDIA_UPDATED", await media.get_media_info()))
+
+
+async def _handle_clipboard_push(conn: Connection, payload: dict) -> None:
+    try:
+        length = await asyncio.to_thread(clipboard.clipboard_write, payload.get("text", ""))
+    except Exception as exc:
+        logger.warning("写入剪贴板失败: %s", exc)
+        await conn.send(
+            _frame(
+                "CLIPBOARD_OK",
+                {"length": 0, "error": str(exc)},
+                status="ERROR",
+                code=CODE_ACTION_EXEC_FAILED,
+            )
+        )
+        return
+    await conn.send(_frame("CLIPBOARD_OK", {"length": length}))
+
+
+async def _route_frame(conn: Connection, frame: dict) -> None:
+    frame_type = str(frame.get("type") or "")
+    payload = frame.get("payload") or {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    if frame_type == "PING":
+        await conn.send(
+            _frame("PONG", {"client_ts": payload.get("client_ts"), "server_ts": int(time.time() * 1000)})
+        )
+        return
+
+    if frame_type == "GET_HW_STATE":
+        await conn.send(_frame("HW_STATE_SYNC", await _hw_state_async()))
+        return
+
+    if frame_type == "GET_ORDERLIST":
+        await conn.send(_frame("ORDERLIST_PUSH", {"items": store.public_orderlist()}))
+        return
+
+    if frame_type == "HW_SET":
+        await _handle_hw_set(conn, payload)
+        return
+
+    if frame_type == "HID_MOUSE_MOVE":
+        hid.mouse_move(payload.get("dx", 0), payload.get("dy", 0))
+        return
+
+    if frame_type == "HID_MOUSE_SCROLL":
+        hid.mouse_scroll(payload.get("dy", 0))
+        return
+
+    if frame_type == "HID_MOUSE_CLICK":
+        try:
+            hid.mouse_click(str(payload.get("button") or "left"))
+        except ValueError as exc:
+            logger.warning("非法鼠标按键: %s", exc)
+        return
+
+    if frame_type == "HID_KEY_PRESS":
+        try:
+            hid.key_press(str(payload.get("key") or ""))
+        except ValueError as exc:
+            logger.warning("非法按键: %s", exc)
+        return
+
+    if frame_type == "MEDIA_CTRL":
+        await _handle_media_ctrl(conn, payload)
+        return
+
+    if frame_type == "CLIPBOARD_PUSH":
+        await _handle_clipboard_push(conn, payload)
+        return
+
+    if frame_type == "ACTION_EXEC":
+        await _handle_action_exec(conn, payload)
+        return
+
+    logger.debug("未知帧类型: %s", frame_type)
+
+
+# --------------------------------------------------------------------------- #
+# 配对与鉴权
+# --------------------------------------------------------------------------- #
+
+
+async def _handle_pair_hello(conn: Connection, frame: dict) -> bool:
+    """返回 True 表示连接已可继续使用。"""
+    payload = frame.get("payload") or {}
+    device_id = str(payload.get("device_id") or "").strip()
+    device_name = str(payload.get("device_name") or "").strip() or "未命名设备"
+
+    if not device_id:
+        await conn.send(
+            _frame("PAIR_FAIL", {"reason": "hmac_fail"}, status="ERROR", code=CODE_AUTH_HMAC_MISMATCH)
+        )
+        return False
+
+    expected_key = pairing.current_key()
+    if expected_key is None:
+        logger.info("配对被拒（会话不存在或已过期）: %s", device_id)
+        await conn.send(
+            _frame("PAIR_FAIL", {"reason": "pair_expired"}, status="ERROR", code=CODE_AUTH_CHALLENGE_TIMEOUT)
+        )
+        return False
+
+    ok, code = hmac_guard.verify_pair_signature(expected_key, frame)
+    if not ok:
+        logger.warning("配对帧签名不合法: %s", device_id)
+        # 口令方式才计数：扫码的密钥是 32 字节随机值，猜不出来，也不必作废会话。
+        pairing.register_failure()
+        await conn.send(
+            _frame("PAIR_FAIL", {"reason": "hmac_fail"}, status="ERROR", code=code or CODE_AUTH_HMAC_MISMATCH)
+        )
+        return False
+
+    if store.find_device(device_id) is not None:
+        logger.info("设备已配对过，拒绝重复配对: %s", device_id)
+        await conn.send(
+            _frame("PAIR_FAIL", {"reason": "already_paired"}, status="ERROR", code=CODE_DEVICE_NOT_PAIRED)
+        )
+        return False
+
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    store.upsert_device(
+        {
+            "device_id": device_id,
+            "name": device_name,
+            "session_key": expected_key,
+            "paired_at": now,
+            "last_seen": now,
+        }
+    )
+    pairing.mark_paired(device_id)
+
+    conn.device_id = device_id
+    conn.device_name = device_name
+    conn.session_key = expected_key
+
+    logger.info("配对成功: %s（%s）", device_name, device_id)
+    await conn.send(
+        _frame(
+            "PAIR_OK",
+            {"device_name": store.get_server_name(), "server_version": store.SERVER_VERSION},
+        )
+    )
+    hook = _pairing_success_hook
+    if hook is not None:
+        try:
+            hook(device_id, device_name)
+        except Exception:
+            logger.exception("配对成功回调失败")
+    return True
+
+
+async def _handle_auth_response(conn: Connection, frame: dict) -> bool:
+    payload = frame.get("payload") or {}
+    device_id = str(payload.get("device_id") or "").strip()
+    hmac_hex = str(payload.get("hmac") or "").strip().lower()
+
+    if not device_id:
+        await conn.send(
+            _frame("AUTH_FAIL", {"reason": "missing_device_id"}, status="ERROR", code=CODE_DEVICE_NOT_PAIRED)
+        )
+        return False
+
+    device = store.find_device(device_id)
+    if device is None:
+        logger.info("未配对设备尝试连接: %s", device_id)
+        await conn.send(
+            _frame("AUTH_FAIL", {"reason": "not_paired"}, status="ERROR", code=CODE_DEVICE_NOT_PAIRED)
+        )
+        return False
+
+    session_key = str(device.get("session_key") or "")
+    if not hmac_guard.verify_auth_response(session_key, conn.challenge, hmac_hex):
+        logger.warning("鉴权失败（HMAC 不符）: %s", device_id)
+        await conn.send(
+            _frame("AUTH_FAIL", {"reason": "hmac_mismatch"}, status="ERROR", code=CODE_AUTH_HMAC_MISMATCH)
+        )
+        return False
+
+    conn.device_id = device_id
+    conn.device_name = str(device.get("name") or "未知设备")
+    conn.session_key = session_key
+    conn.authenticated = True
+    manager._register(conn)
+    store.touch_device(device_id)
+
+    logger.info("设备已就绪: %s", conn.device_name)
+    await conn.send(
+        _frame(
+            "AUTH_OK",
+            {
+                "server_name": store.get_server_name(),
+                "server_time": int(time.time() * 1000),
+                # 手机标题栏要显示版本号，AUTH_OK 是它拿到这个数最省事的地方。
+                "server_version": store.SERVER_VERSION,
+            },
+            code=CODE_AUTH_SUCCESS,
+        )
+    )
+    # 媒体状态按 §8.3 在鉴权完成后主动推一次，手机端不必先问。
+    try:
+        await conn.send(_frame("MEDIA_UPDATED", await media.get_media_info()))
+    except Exception as exc:
+        logger.debug("推送媒体状态失败: %s", exc)
+    return True
+
+
+# --------------------------------------------------------------------------- #
+# 连接主循环
+# --------------------------------------------------------------------------- #
+
+
+async def _receive_loop(conn: Connection) -> None:
+    while True:
+        timeout = None if conn.authenticated else AUTH_TIMEOUT_SECONDS
+        try:
+            raw = await asyncio.wait_for(conn.websocket.receive_text(), timeout=timeout)
+        except asyncio.TimeoutError:
+            logger.info("鉴权超时，断开连接: %s", conn.device_id or "unknown")
+            await conn.send(
+                _frame(
+                    "AUTH_FAIL",
+                    {"reason": "challenge_timeout"},
+                    status="ERROR",
+                    code=CODE_AUTH_CHALLENGE_TIMEOUT,
+                )
+            )
+            await manager._close_quietly(conn)
+            return
+
+        try:
+            frame = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            logger.warning("收到非 JSON 帧，忽略")
+            continue
+        if not isinstance(frame, dict):
+            continue
+
+        frame_type = str(frame.get("type") or "")
+
+        if not conn.authenticated:
+            if frame_type == "PAIR_HELLO":
+                if not await _handle_pair_hello(conn, frame):
+                    # 配对失败不立刻断开：客户端可能还要用同一连接重试 PIN。
+                    continue
+                continue
+            if frame_type == "AUTH_RESPONSE":
+                if not await _handle_auth_response(conn, frame):
+                    await manager._close_quietly(conn)
+                    return
+                continue
+            await conn.send(
+                _frame(
+                    "AUTH_FAIL",
+                    {"reason": "not_authenticated"},
+                    status="ERROR",
+                    code=CODE_DEVICE_NOT_PAIRED,
+                )
+            )
+            continue
+
+        if frame_type in ("PAIR_HELLO", "AUTH_RESPONSE"):
+            # 已鉴权连接重复走握手，直接忽略，避免状态被覆盖。
+            continue
+
+        ok, code = hmac_guard.verify_frame(frame, conn.session_key or "", conn.nonce_guard)
+        if not ok:
+            logger.warning(
+                "帧校验失败（type=%s code=%s），断开 %s", frame_type, code, conn.device_id
+            )
+            await conn.send(
+                _frame(
+                    "AUTH_FAIL",
+                    {"reason": "frame_rejected", "type": frame_type},
+                    status="ERROR",
+                    code=code or CODE_AUTH_HMAC_MISMATCH,
+                )
+            )
+            await manager._close_quietly(conn)
+            return
+
+        try:
+            await _route_frame(conn, frame)
+        except Exception:
+            logger.exception("处理帧 %s 时异常", frame_type)
+            await conn.send(
+                _frame(
+                    "ACTION_FAIL",
+                    {"action_id": (frame.get("payload") or {}).get("action_id"), "reason": "internal_error"},
+                    status="ERROR",
+                    code=CODE_ACTION_EXEC_FAILED,
+                )
+            )
+
+
+async def handle_connection(websocket: WebSocket) -> None:
+    await websocket.accept()
+    conn = Connection(websocket=websocket, challenge=hmac_guard.new_challenge())
+    logger.info("新连接来自 %s", getattr(websocket.client, "host", "unknown"))
+    # 握手首帧给出挑战值；`device_mac` 是口令配对的派生盐（PBKDF2(pin, mac)），
+    # 手机不可能自己知道电脑网卡地址，只能由服务端给出。MAC 在局域网本来就可探测，
+    # 真正的门槛是 6 位一次性口令 + 10 万次迭代 + 60 秒有效 + 连错 3 次作废。
+    await conn.send(
+        _frame(
+            "AUTH_CHALLENGE",
+            {"challenge": conn.challenge, "device_mac": store.get_mac_address()},
+        )
+    )
+    try:
+        await _receive_loop(conn)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        logger.exception("WebSocket 连接异常")
+    finally:
+        manager._unregister(conn)
+        logger.info("连接已关闭: %s", conn.device_name or "unknown")
+
+
+@router.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket) -> None:
+    await handle_connection(websocket)
+
+
+# --------------------------------------------------------------------------- #
+# 跨线程推送入口（供 hw_monitor / watchdog / GUI 调用）
+# --------------------------------------------------------------------------- #
+
+
+def push_event(event: str, payload: dict, *, code: int | None = None) -> None:
+    """从非 asyncio 线程广播一个事件。"""
+    loop = _loop
+    if loop is None or not loop.is_running():
+        logger.debug("事件循环尚未就绪，丢弃推送: %s", event)
+        return
+    frame = _frame(event, payload, code=code)
+
+    async def _broadcast() -> None:
+        try:
+            await manager.broadcast(frame)
+        except Exception:
+            logger.exception("广播 %s 失败", event)
+
+    asyncio.run_coroutine_threadsafe(_broadcast(), loop)
+
+
+def push_hw_state() -> None:
+    """hw_monitor 检测到音量/亮度变化时调用：走 SERVER_PUSH 包一层。"""
+    try:
+        state = _hw_state()
+    except Exception as exc:
+        logger.debug("采集硬件状态失败: %s", exc)
+        return
+    push_event("SERVER_PUSH", {"type": "HW_STATE_SYNC", "data": state})
+
+
+def push_orderlist() -> None:
+    """orderlist.json 变更时调用。"""
+    push_event("ORDERLIST_PUSH", {"items": store.public_orderlist()})
+
+
+def push_media_state(state: dict) -> None:
+    push_event("MEDIA_UPDATED", state)
+
+
+def schedule_disconnect_device(device_id: str, reason: str = "revoked") -> None:
+    """编辑器撤销设备授权时调用（GUI 线程 → asyncio 循环）。"""
+    loop = _loop
+    if loop is None or not loop.is_running():
+        return
+    asyncio.run_coroutine_threadsafe(manager.disconnect_device(device_id, reason), loop)
+
+
+def schedule_close_all(reason: str = "user_exit") -> None:
+    """托盘退出时调用，等待广播完成再继续清理。"""
+    loop = _loop
+    if loop is None or not loop.is_running():
+        return
+    future = asyncio.run_coroutine_threadsafe(manager.close_all(reason), loop)
+    try:
+        future.result(timeout=3)
+    except Exception:
+        logger.debug("关闭所有连接时超时或失败", exc_info=True)
+
+
+def online_device_ids() -> list[str]:
+    return manager.online_ids
