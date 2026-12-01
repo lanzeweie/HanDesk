@@ -1,8 +1,9 @@
-"""data/ 目录的持久化层。
+"""用户数据目录的持久化层。
 
-管理三份 JSON：`id.json`（本机标识与端口）、`devices.json`（已配对设备白名单）、
-`orderlist.json`（指令白名单）。所有写操作走「同目录临时文件 + os.replace」
-原子替换，避免 watchdog 与编辑器并发读到半截 JSON。
+数据放在 `%LOCALAPPDATA%\\HanDeck`，与安装目录分开：程序装在 Program Files 时
+安装目录不可写，放那里会导致配置存不下来。管理三份 JSON：`id.json`（本机标识与端口）、
+`devices.json`（已配对设备白名单）、`orderlist.json`（指令白名单）。所有写操作走
+「同目录临时文件 + os.replace」原子替换，避免 watchdog 与编辑器并发读到半截 JSON。
 另有一份只读的 `community.json`（可选）：想换指令社区地址时手写 `{"url": "..."}` 放进去。
 """
 
@@ -14,6 +15,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 import sys
 import tempfile
@@ -25,25 +27,40 @@ import psutil
 
 logger = logging.getLogger(__name__)
 
-if getattr(sys, "frozen", False):
-    # PyInstaller onefile 会把 __file__ 指到临时解包目录，配置必须落在 exe 旁边，
-    # 否则每次启动都像"第一次运行"。
+# 打包后运行：PyInstaller 会置 sys.frozen；Nuitka 不置这个属性，只在编译后的模块里
+# 留下 __compiled__ 标记。两种都要认，否则打包版会把 data/ 算到 dist 内部去。
+FROZEN = bool(getattr(sys, "frozen", False) or "__compiled__" in globals())
+
+if FROZEN:
+    # PyInstaller onefile 会把 __file__ 指到临时解包目录，exe 所在目录才是安装目录。
     BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
 else:
     BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-DATA_DIR = os.path.join(BASE_DIR, "data")
+
+def _user_data_dir() -> str:
+    """数据目录落在用户目录，不跟着安装目录走——装在 Program Files 时那里不可写。"""
+    root = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    if not root:
+        # 读不到 shell 文件夹变量时退回用户主目录，仍然不碰安装目录。
+        return os.path.join(os.path.expanduser("~"), ".handeck")
+    return os.path.join(root, "HanDeck")
+
+
+DATA_DIR = _user_data_dir()
+# 老版本把数据放在程序目录下的 data/：升级后搬一次，别丢已配对的手机和自定指令。
+LEGACY_DATA_DIR = os.path.join(BASE_DIR, "data")
 ID_PATH = os.path.join(DATA_DIR, "id.json")
 DEVICES_PATH = os.path.join(DATA_DIR, "devices.json")
 ORDERLIST_PATH = os.path.join(DATA_DIR, "orderlist.json")
 COMMUNITY_PATH = os.path.join(DATA_DIR, "community.json")
 
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "2.2.3"
 DEFAULT_PORT = 5202
 
-# 指令社区就是一张公开的在线表格：自己配好的卡片导出成一段 JSON 贴上去，
-# 别人复制下来导入就有一条一样的。程序不抓表格、不联网同步，只负责打开链接。
-DEFAULT_COMMUNITY_URL = "https://docs.qq.com/sheet/DRFhQU2tZd0ZvSEti?no_promotion=1&tab=BB08J2"
+# 指令社区是公开的静态站点：自己配好的卡片导出成一段 JSON 贴上去，
+# 别人复制下来导入就有一条一样的。程序不抓数据、不联网同步，只负责打开链接。
+DEFAULT_COMMUNITY_URL = "https://zephyr8568.github.io/handeck-commands-hub/"
 
 _AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _AUTOSTART_NAME = "HanDeck"
@@ -295,7 +312,7 @@ def get_port() -> int:
 
 
 def get_community_url() -> str:
-    """指令社区地址：`data/community.json` 里写 `{"url": "..."}` 就能换。"""
+    """指令社区地址：数据目录里的 `community.json` 写 `{"url": "..."}` 就能换。"""
     raw = read_json(COMMUNITY_PATH, None)
     if isinstance(raw, dict):
         url = str(raw.get("url") or "").strip()
@@ -457,7 +474,7 @@ def update_action_value(action_id: str, value: Any) -> None:
 
 def _launch_command() -> str:
     """开机自启动要执行的命令行：打包后指向 exe 自身，开发时指向 main.py。"""
-    if getattr(sys, "frozen", False):
+    if FROZEN:
         return f'"{sys.executable}"'
     entry = os.path.join(BASE_DIR, "main.py")
     return f'"{sys.executable}" "{entry}"'
@@ -497,8 +514,21 @@ def set_autostart(enable: bool) -> bool:
         return False
 
 
+def _migrate_legacy_data() -> None:
+    """老版本数据在程序目录下：搬一次到用户目录，之后老目录不再使用。"""
+    if os.path.exists(DATA_DIR) or not os.path.isdir(LEGACY_DATA_DIR):
+        return
+    try:
+        shutil.copytree(LEGACY_DATA_DIR, DATA_DIR)
+        logger.info("已把数据目录从 %s 迁移到 %s", LEGACY_DATA_DIR, DATA_DIR)
+    except OSError as exc:
+        # 搬不动就当没有老数据：后续按首次启动生成默认配置，不阻塞启动。
+        logger.warning("迁移旧数据目录失败: %s", exc)
+
+
 def init() -> None:
-    """首次启动补齐 data/ 目录与三份默认 JSON。已存在的文件绝不覆盖。"""
+    """首次启动补齐数据目录与三份默认 JSON。已存在的文件绝不覆盖。"""
+    _migrate_legacy_data()
     os.makedirs(DATA_DIR, exist_ok=True)
     if not os.path.exists(ID_PATH):
         write_json(ID_PATH, _default_identity())

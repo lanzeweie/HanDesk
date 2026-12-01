@@ -1,6 +1,8 @@
 # HanDeck
 
-躺着用手机单手操控家里多台 Windows 电脑的局域网遥控器。
+躺着用手机单手操控家里多台电脑的局域网遥控器。
+
+电脑端目前仅支持 Windows，macOS 与 Linux 在后续计划中。
 
 - **电脑端**（`server/`）：一个常驻托盘进程，托盘 + 可视化编辑器，负责执行动作与状态广播。
 - **手机端**（`client/`）：Tauri v2 + 纯静态前端，两页：**内置命令**（滑块 / 触控板 / 媒体，不可配置）与**自定指令**（Bento 卡片，编辑器可增删改）。
@@ -11,7 +13,7 @@
 ## 目录
 
 ```
-server/                 Python 服务端（Windows 专属）
+server/                 Python 服务端（当前仅 Windows，后续跨平台）
   main.py               唯一入口：wx 事件循环 + uvicorn + mDNS + watchdog
   ws_handler.py         WebSocket 鉴权 / 路由 / 连接池 / 推送
   auth/                 配对（QR + PIN + PBKDF2）与 HMAC 校验
@@ -20,11 +22,22 @@ server/                 Python 服务端（Windows 专属）
   discovery/            mDNS 注册
   editor/               本机浏览器编辑器（FastAPI 路由 + 静态页，仅 127.0.0.1）
   gui/                  托盘、配对窗口（wxPython）
-  config/store.py       data/ 三份 JSON 的线程安全读写
+  config/store.py       用户数据目录（%LOCALAPPDATA%\HanDeck）三份 JSON 的线程安全读写
 client/
   src/                  index.html + css + 13 个 js 模块（无构建）
   src-tauri/            Rust 桥接：mDNS 扫描、屏幕常亮
 ```
+
+## 平台支持
+
+| 端 | 当前 | 后续 |
+| --- | --- | --- |
+| 电脑端（受控机） | Windows | macOS、Linux |
+| 手机端 | Android / iOS | 已支持 |
+
+电脑端的网络协议、mDNS 发现、配置编辑器与手机端界面都是跨平台无关的；音量、亮度、媒体信息、托盘这几项目前依赖 Windows 专有接口（pycaw / Core Audio、winsdk / SMTC、DDC/CI、Win32 通知），跨平台时需要为各系统补上对应实现。
+
+依赖按平台分组写在 `server/requirements.txt`（`[跨平台]` / `[Windows]` 注释分段），跨平台构建时按组取；完整的依赖分类、替代方案与打包影响见 [ARCHITECTURE.md](ARCHITECTURE.md) §2.1。
 
 ## 快速开始
 
@@ -38,7 +51,10 @@ uv pip install --python .venv\Scripts\python.exe -r server\requirements.txt
 ```
 
 启动后托盘出现蓝色 **H** 图标，右键菜单可配对新设备、打开编辑器、打开命令社区、开关自启动、退出。
-首次运行会在 `server/data/` 生成 `id.json`、`devices.json`、`orderlist.json` 与日志。
+启动 5 秒后会查一次版本：有新版本就发一条 Windows 通知（标题带版本号、正文是更新内容），
+点通知打开更新窗口；右键菜单里的「当前版本 v…」也是同一个入口。
+首次运行会在 `%LOCALAPPDATA%\HanDeck` 生成 `id.json`、`devices.json`、`orderlist.json` 与日志；
+数据放用户目录，不写安装目录。
 
 ### 编辑器（浏览器）
 
@@ -49,10 +65,10 @@ uv pip install --python .venv\Scripts\python.exe -r server\requirements.txt
 - 图标从内置的 60 个（lucide）里点选，和手机端同一套名字。
 - 命令区可选 **cmd** 或 **PowerShell**；运行方式可选「启动即走」（打开程序）或「等待完成」（看退出码），窗口可选隐藏/显示。
 - 保存即写入 `orderlist.json` 并推送 `ORDERLIST_PUSH`，手机端卡片立刻刷新。
-- **命令社区**：选一张卡片点「导出」，它的 JSON 就在剪贴板里，贴到社区表格就是一条分享；
+- **命令社区**：选一张卡片点「导出」，它的 JSON 就在剪贴板里，贴到社区网站就是一条分享；
   别人复制那一段，点左上「导入」粘进去，同名卡片就多一条（`action_id` 重新生成，`_handler` 不带过来）。
-  社区地址在托盘右键「打开命令社区」和导入窗口里都能打开；想换表格就在 `server/data/community.json`
-  写 `{"url": "https://..."}`。
+  社区地址是 <https://zephyr8568.github.io/handeck-commands-hub/>，托盘右键「打开命令社区」和
+  导入窗口里都能打开；想换地址就在 `%LOCALAPPDATA%\HanDeck\community.json` 写 `{"url": "https://..."}`。
 
 > **只允许本机访问**：这个页面能写 `_exec`，等于任意命令执行能力。任何来自局域网 IP 的
 > 请求一律 403，所以手机打不开它 —— 这是故意的。
@@ -120,7 +136,7 @@ cargo tauri dev
 > 「扫描局域网」入口会被隐藏。服务端的 mDNS 注册保留，等以后出 App 时直接用。
 
 已配对设备的重连走挑战响应：服务端发 `AUTH_CHALLENGE`，手机回 `HMAC-SHA256(session_key, challenge)`。
-会话密钥滚在手机本地（Tauri Store），电脑端存在 `data/devices.json`；
+会话密钥滚在手机本地（Tauri Store），电脑端存在数据目录的 `devices.json`；
 在编辑器「已配对设备」页撤销授权会立刻断开该设备并让它下次连接收到 `DEVICE_REVOKED`。
 
 ## 验收状态
@@ -143,10 +159,10 @@ cargo tauri dev
 - **`AUTH_CHALLENGE` 额外带 `device_mac`**：PIN 派生盐的一半是电脑网卡 MAC，手机无从得知，只能由服务端在握手首帧给出。MAC 在局域网本就可探测，真正的门槛是 6 位一次性 PIN + nonce + 10 万次迭代。
 - **媒体状态用 5 秒轮询而非 SMTC 事件订阅**：事件回调落在非 asyncio 线程，为一个 5 秒粒度的展示搭跨线程事件桥不划算。
 - **`HW_SET` 后立即回推 `HW_STATE_SYNC`**：系统会把 72 映射成 71 之类，不能让手机滑块停在乐观值上。
-- **logger 落在 `data/handeck.log`**（5MB × 3 轮转），与配置文件同目录，便于用户一键打包反馈。
+- **logger 落在数据目录的 `handeck.log`**（5MB × 3 轮转），与配置文件同目录，便于用户一键打包反馈。
 
 ## 调试
 
 - 手机端右上角「报文」按钮：实时看 TX/RX 帧（签名只显示前 8 位）。
-- 服务端日志：`server/data/handeck.log`。
+- 服务端日志：`%LOCALAPPDATA%\HanDeck\handeck.log`。
 - 想看协议细节：`python server/main.py --headless --port 5299 --verbose`。

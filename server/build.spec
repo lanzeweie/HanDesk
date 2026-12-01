@@ -6,7 +6,7 @@
     pyinstaller build.spec
 
 产物：dist/HanDeckServer.exe（单文件、无控制台窗口）。
-运行时数据（data/ 三份 JSON 与日志）生成在 exe 同目录，不打进包里。
+运行时数据（三份 JSON 与日志）生成在 %LOCALAPPDATA%\HanDeck，不写安装目录，也不打进包里。
 图标来自 `assets/`（`tools/make_icons.py` 生成）：既做 exe 图标，也打进包里给托盘用。
 """
 
@@ -25,6 +25,8 @@ hidden = [
     "websockets.legacy",
     "websockets.legacy.server",
     "wx.adv",
+    # ↓ Windows 专属：comtypes / pythoncom 是 pycaw 的 COM 绑定。
+    #   跨平台构建时把这两行删掉，否则 PyInstaller 找不到模块会直接报错。
     "comtypes.gen",
     "pythoncom",
 ]

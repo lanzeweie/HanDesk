@@ -1,21 +1,33 @@
-# HanDeck 服务端依赖（Windows 专用）
+# HanDeck 服务端依赖
 # 安装：uv pip install -r requirements.txt
+#
+# 按平台依赖分组（详见 ARCHITECTURE.md §2.1 依赖分类与打包影响）：
+#   [跨平台]   三端通用，跨平台构建时照装
+#   [Windows]  仅 Windows 有效，跨平台构建时用对应实现替换或移除
+#   [打包]     仅打包需要，不进源码依赖
 
+# ---- [跨平台] 服务端运行时与网络 ----
 fastapi>=0.110
 uvicorn[standard]>=0.30
 websockets>=12
-pynput>=1.7.6
-pyperclip>=1.8.2
-psutil>=5.9
-screen-brightness-control>=0.22
-pycaw>=20240210
-winsdk==1.0.0b10
-wxPython>=4.2.1
-Pillow>=10.0
-qrcode[pil]>=7.4
-zeroconf>=0.131
-watchdog>=4.0
-plyer>=2.1
+zeroconf>=0.131            # mDNS 局域网发现
+watchdog>=4.0              # orderlist.json 热加载
 
-# 打包（Phase 6，开发时可不装）
+# ---- [跨平台] 通用能力 ----
+pynput>=1.7.6              # 键鼠模拟（三端均支持，权限模型不同）
+pyperclip>=1.8.2           # 剪贴板读写
+qrcode[pil]>=7.4           # 配对二维码
+Pillow>=10.0               # 二维码位图
+psutil>=5.9                # 网卡/MAC 探测；遥测（CPU/内存）跨平台同源
+
+# ---- [Windows] 桌面环境 ----
+wxPython>=4.2.1            # 托盘 + 配对弹窗；三端均有 wx，菜单与主题需分别校准
+plyer>=2.1                 # 系统通知；Windows 下走 Win32 Shell_NotifyIcon
+
+# ---- [Windows] 硬件控制（跨平台时逐项替换）----
+pycaw>=20240210            # 音量：Windows Core Audio（comtypes / pywin32 随它一并装，跨平台时整组替换）
+winsdk==1.0.0b10           # 媒体信息：SMTC（Windows 10+ WinRT）
+screen-brightness-control>=0.22  # 亮度：DDC/CI，Windows 路径为 Dxva2
+
+# ---- [打包] 仅打包需要，开发时可不装 ----
 # pyinstaller>=6.0
