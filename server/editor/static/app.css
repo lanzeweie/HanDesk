@@ -154,9 +154,21 @@ textarea::placeholder {
 }
 
 .name-pencil {
-    font-size: 12px;
-    opacity: 0.55;
+    font-size: 14px;
+    color: var(--blue);
     display: inline-flex;
+    align-items: center;
+    flex: none;
+    transition: color 0.14s ease, transform 0.14s ease;
+}
+
+.name-pencil svg {
+    stroke-width: 2.4;
+}
+
+.name-btn:hover .name-pencil {
+    color: var(--blue);
+    transform: rotate(-10deg) scale(1.08);
 }
 
 .name-input {
@@ -264,46 +276,11 @@ textarea::placeholder {
 
 .shell {
     display: grid;
-    grid-template-columns: var(--col-a, 320px) 6px minmax(360px, 1fr) var(--col-c, 480px);
+    grid-template-columns: 320px minmax(360px, 1fr) 480px;
     gap: 18px;
     padding: 18px 20px 20px;
     height: calc(100vh - 72px);
     align-items: stretch;
-}
-
-/* 指令列与卡片列之间的分隔条，拖动改宽度 */
-.gutter {
-    align-self: stretch;
-    cursor: col-resize;
-    position: relative;
-    margin: 0 -12px;
-    touch-action: none;
-}
-
-.gutter::after {
-    content: '';
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 3px;
-    height: 46px;
-    transform: translate(-50%, -50%);
-    border-radius: 999px;
-    background: #dfe3ea;
-    opacity: 0;
-    transition: opacity 0.15s ease, height 0.15s ease, background 0.15s ease;
-}
-
-.gutter:hover::after,
-body.resizing .gutter::after {
-    opacity: 1;
-    height: 96px;
-    background: var(--blue);
-}
-
-body.resizing {
-    cursor: col-resize;
-    user-select: none;
 }
 
 .panel {
@@ -574,6 +551,48 @@ body.dragging {
     font-size: 15px;
 }
 
+/* 导出：和删除并排，但不抢删除的红，低调一点 */
+.link-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    font-weight: 620;
+    color: var(--blue);
+    transition: background 0.14s ease;
+}
+
+.link-action:hover {
+    background: rgba(13, 132, 255, 0.08);
+}
+
+.link-action:disabled {
+    opacity: 0.35;
+    cursor: default;
+    background: none;
+}
+
+.link-action .btn-icon {
+    font-size: 15px;
+}
+
+.group-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+}
+
+.panel-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+}
+
 .field-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -753,6 +772,18 @@ body.dragging {
     color: var(--sub);
 }
 
+/* stderr 单独染色：stdout 是结果，stderr 是出事了 */
+.test-err {
+    color: #c2410c;
+}
+
+/* 测试按钮在跑的时候变成「停止」 */
+.btn-test.stopping {
+    border-color: rgba(255, 59, 48, 0.4);
+    color: #d32b21;
+    background: rgba(255, 59, 48, 0.06);
+}
+
 /* 分段控件 */
 
 .segmented {
@@ -869,6 +900,19 @@ body.dragging {
     background: rgba(255, 105, 0, 0.07);
     border: 1px solid rgba(255, 105, 0, 0.22);
     color: #b34d00;
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+/* 说明性提示：不是错误，但看漏了会踩坑 */
+
+.note-strip {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: rgba(13, 132, 255, 0.06);
+    border: 1px solid rgba(13, 132, 255, 0.16);
+    color: #1c5c9e;
     font-size: 13px;
     line-height: 1.6;
 }
@@ -1335,6 +1379,188 @@ body.dragging {
     line-height: 1.7;
 }
 
+/* ------------------------------------------------------- 已配对设备弹层 */
+
+.modal {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(16, 24, 40, 0.26);
+    backdrop-filter: blur(3px);
+    animation: fade-in 0.14s ease;
+}
+
+.modal-card {
+    width: 100%;
+    max-width: 460px;
+    max-height: 76vh;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 22px;
+    border-radius: 24px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-float);
+}
+
+.modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.modal-title {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 680;
+}
+
+.modal-close {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    font-size: 16px;
+    color: var(--sub);
+    background: #f4f5f8;
+}
+
+.modal-close:hover {
+    background: #eceef3;
+    color: var(--text);
+}
+
+.modal-sub {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--sub);
+}
+
+/* ------------------------------------------------------- 导入指令弹层 */
+
+.import-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.import-text {
+    width: 100%;
+    min-height: 168px;
+    max-height: 40vh;
+    padding: 12px 14px;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: #f7f8fb;
+    color: var(--text);
+    font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+    font-size: 13px;
+    line-height: 1.6;
+    resize: vertical;
+}
+
+.import-text:focus {
+    outline: none;
+    border-color: rgba(13, 132, 255, 0.45);
+    background: #fff;
+}
+
+.import-error {
+    font-size: 13px;
+    color: var(--red);
+    line-height: 1.6;
+}
+
+.modal-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.device-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+.device-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: #f7f8fb;
+}
+
+.device-info {
+    flex: 1;
+    min-width: 0;
+}
+
+.device-name {
+    font-size: 14.5px;
+    font-weight: 640;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.device-meta {
+    margin-top: 2px;
+    font-size: 12.5px;
+    color: var(--sub);
+}
+
+.device-badge {
+    flex: none;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: #eceef3;
+    color: var(--sub);
+}
+
+.device-badge.online {
+    background: rgba(0, 181, 120, 0.12);
+    color: var(--green);
+}
+
+.device-remove {
+    flex: none;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 620;
+    color: var(--red);
+    background: rgba(255, 59, 48, 0.08);
+    transition: background 0.14s ease, color 0.14s ease;
+}
+
+.device-remove:hover {
+    background: rgba(255, 59, 48, 0.15);
+}
+
+.device-remove.armed {
+    background: var(--red);
+    color: #fff;
+}
+
+.device-remove:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
 ::-webkit-scrollbar {
     width: 10px;
     height: 10px;
@@ -1358,7 +1584,7 @@ body.dragging {
 
 @media (max-width: 1400px) {
     .shell {
-        grid-template-columns: var(--col-a, 300px) 6px minmax(360px, 1fr) 400px;
+        grid-template-columns: 300px minmax(360px, 1fr) 400px;
     }
 
     .phone {
@@ -1368,12 +1594,11 @@ body.dragging {
 
 @media (max-width: 1180px) {
     .shell {
-        grid-template-columns: var(--col-a, 288px) minmax(360px, 1fr);
+        grid-template-columns: 288px minmax(360px, 1fr);
         height: auto;
         min-height: calc(100vh - 72px);
     }
 
-    .gutter,
     .preview-panel {
         display: none;
     }

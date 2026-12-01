@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 from typing import Any
 
 from control import brightness, media, volume
@@ -23,16 +22,31 @@ POLL_INTERVAL_SECONDS = 5.0
 _task: asyncio.Task | None = None
 _last_hw: dict[str, Any] = {}
 _last_media: dict[str, Any] = {}
-_stop_event: threading.Event | None = None
 
 
-def _safe_hw_state() -> dict[str, Any]:
+def _phone_online() -> bool:
+    """有没有手机在线。
+
+    延迟 import：ws_handler 依赖 control.*，模块级 import 会成环。拿不到就当没有，
+    宁可漏一轮亮度推送，也不要因为一个 import 失败把整轮采样打断。
+    """
+    try:
+        from ws_handler import online_device_ids
+
+        return bool(online_device_ids())
+    except Exception:
+        return False
+
+
+def _safe_hw_state(include_brightness: bool = True) -> dict[str, Any]:
     state: dict[str, Any] = {}
     try:
         state.update(volume.snapshot())
     except Exception as exc:
         logger.debug("采样音量失败: %s", exc)
-    state.update(brightness.snapshot())
+    if include_brightness:
+        # 亮度走 DDC/CI，一次读取实测约 130ms；没有手机在看时这 130ms 纯属白花。
+        state.update(brightness.snapshot())
     return state
 
 
@@ -48,7 +62,7 @@ async def _poll_once() -> None:
 
     global _last_hw, _last_media
 
-    hw_state = await asyncio.to_thread(_safe_hw_state)
+    hw_state = await asyncio.to_thread(_safe_hw_state, _phone_online())
     if hw_state and _differs(hw_state, _last_hw):
         _last_hw = dict(hw_state)
         push_event("SERVER_PUSH", {"type": "HW_STATE_SYNC", "data": hw_state})
@@ -66,7 +80,7 @@ async def _poll_once() -> None:
 async def run_forever(interval: float = POLL_INTERVAL_SECONDS) -> None:
     global _last_hw, _last_media
     # 启动即采一次基线，避免首轮把「开机时的状态」当成变化推爆客户端。
-    _last_hw = await asyncio.to_thread(_safe_hw_state)
+    _last_hw = await asyncio.to_thread(_safe_hw_state, _phone_online())
     try:
         _last_media = await media.get_media_info()
     except Exception:
@@ -97,9 +111,3 @@ def stop() -> None:
     if _task is not None and not _task.done():
         _task.cancel()
     _task = None
-
-
-def refresh_baseline() -> None:
-    """设置页改过状态后重置基线，避免下一次轮询误报。"""
-    global _last_hw
-    _last_hw = _safe_hw_state()

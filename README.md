@@ -37,7 +37,7 @@ uv pip install --python .venv\Scripts\python.exe -r server\requirements.txt
 .\.venv\Scripts\python.exe server\main.py
 ```
 
-启动后托盘出现蓝色 **H** 图标，右键菜单可配对新设备、打开编辑器、开关自启动、退出。
+启动后托盘出现蓝色 **H** 图标，右键菜单可配对新设备、打开编辑器、打开命令社区、开关自启动、退出。
 首次运行会在 `server/data/` 生成 `id.json`、`devices.json`、`orderlist.json` 与日志。
 
 ### 编辑器（浏览器）
@@ -49,6 +49,10 @@ uv pip install --python .venv\Scripts\python.exe -r server\requirements.txt
 - 图标从内置的 60 个（lucide）里点选，和手机端同一套名字。
 - 命令区可选 **cmd** 或 **PowerShell**；运行方式可选「启动即走」（打开程序）或「等待完成」（看退出码），窗口可选隐藏/显示。
 - 保存即写入 `orderlist.json` 并推送 `ORDERLIST_PUSH`，手机端卡片立刻刷新。
+- **命令社区**：选一张卡片点「导出」，它的 JSON 就在剪贴板里，贴到社区表格就是一条分享；
+  别人复制那一段，点左上「导入」粘进去，同名卡片就多一条（`action_id` 重新生成，`_handler` 不带过来）。
+  社区地址在托盘右键「打开命令社区」和导入窗口里都能打开；想换表格就在 `server/data/community.json`
+  写 `{"url": "https://..."}`。
 
 > **只允许本机访问**：这个页面能写 `_exec`，等于任意命令执行能力。任何来自局域网 IP 的
 > 请求一律 403，所以手机打不开它 —— 这是故意的。

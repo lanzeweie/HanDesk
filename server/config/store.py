@@ -3,6 +3,7 @@
 管理三份 JSON：`id.json`（本机标识与端口）、`devices.json`（已配对设备白名单）、
 `orderlist.json`（指令白名单）。所有写操作走「同目录临时文件 + os.replace」
 原子替换，避免 watchdog 与编辑器并发读到半截 JSON。
+另有一份只读的 `community.json`（可选）：想换指令社区地址时手写 `{"url": "..."}` 放进去。
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import datetime
 import json
 import logging
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -34,9 +36,14 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 ID_PATH = os.path.join(DATA_DIR, "id.json")
 DEVICES_PATH = os.path.join(DATA_DIR, "devices.json")
 ORDERLIST_PATH = os.path.join(DATA_DIR, "orderlist.json")
+COMMUNITY_PATH = os.path.join(DATA_DIR, "community.json")
 
 SERVER_VERSION = "1.0.0"
 DEFAULT_PORT = 5202
+
+# 指令社区就是一张公开的在线表格：自己配好的卡片导出成一段 JSON 贴上去，
+# 别人复制下来导入就有一条一样的。程序不抓表格、不联网同步，只负责打开链接。
+DEFAULT_COMMUNITY_URL = "https://docs.qq.com/sheet/DRFhQU2tZd0ZvSEti?no_promotion=1&tab=BB08J2"
 
 _AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _AUTOSTART_NAME = "HanDeck"
@@ -229,9 +236,10 @@ def get_mac_address() -> str:
                     has_current_ip = True
                 elif addr.family == psutil.AF_LINK and addr.address:
                     mac = addr.address
-            if mac and (has_current_ip or name not in ("", None)):
-                if has_current_ip:
-                    return mac.lower().replace("-", ":")
+            # 旧条件是 `mac and (has_current_ip or name not in ("", None))`，
+            # 后半截恒为真，等于「随便一块有 MAC 的网卡就返回」，跟下面的兜底循环重复。
+            if has_current_ip and mac:
+                return mac.lower().replace("-", ":")
         # 没有匹配到当前 IP 的网卡：取第一个有 MAC 的物理网卡
         for name, addrs in psutil.net_if_addrs().items():
             if any(hint in name.lower() for hint in _VIRTUAL_ADAPTER_HINTS):
@@ -286,10 +294,14 @@ def get_port() -> int:
     return port if 1 <= port <= 65535 else DEFAULT_PORT
 
 
-def set_port(port: int) -> int:
-    port = max(1, min(65535, int(port)))
-    save_identity({"port": port})
-    return port
+def get_community_url() -> str:
+    """指令社区地址：`data/community.json` 里写 `{"url": "..."}` 就能换。"""
+    raw = read_json(COMMUNITY_PATH, None)
+    if isinstance(raw, dict):
+        url = str(raw.get("url") or "").strip()
+        if url.startswith(("http://", "https://")):
+            return url
+    return DEFAULT_COMMUNITY_URL
 
 
 def load_devices() -> list[dict[str, Any]]:
@@ -314,6 +326,19 @@ def find_device(device_id: str) -> dict[str, Any] | None:
         if device.get("device_id") == device_id:
             return device
     return None
+
+
+def unique_device_name(name: str, device_id: str) -> str:
+    """给设备一个能分辨的显示名。
+
+    身份永远是 device_id（UUID），重名不会互相顶替或顶掉授权；但设备列表是给人看的，
+    两台都叫「我的手机」就没人分得清谁是谁，所以重名时补一段 device_id 短码。
+    """
+    base = (name or "").strip() or "未命名设备"
+    taken = {d.get("name") for d in load_devices() if d.get("device_id") != device_id}
+    if base not in taken:
+        return base
+    return f"{base} · {device_id[:4]}"
 
 
 def upsert_device(device: dict[str, Any]) -> None:
@@ -363,9 +388,15 @@ def _normalize_order_item(item: Any) -> dict[str, Any] | None:
     normalized["action_id"] = action_id
     normalized["title"] = str(item.get("title") or action_id)
     normalized["subtitle"] = str(item.get("subtitle") or "")
-    normalized["icon"] = str(item.get("icon") or "circle")
+    # icon 会进手机端的 HTML 属性（data-lucide="${item.icon}"），这里必须收成固定字符集，
+    # 否则存进去什么就原样下发什么，等于把 HTML 注入的口子开在数据层。
+    icon = str(item.get("icon") or "").strip()
+    normalized["icon"] = icon if re.fullmatch(r"[a-z0-9-]{1,32}", icon) else "circle"
     item_type = str(item.get("type") or "button").lower()
     normalized["type"] = item_type if item_type in ("button", "toggle", "slider") else "button"
+    # 开了回执的动作，执行完会把输出留在内存里给手机端看；这个标记要下发，
+    # 客户端靠它决定这张卡要不要给出「历史」入口。
+    normalized["_receipt"] = bool(item.get("_receipt", False))
     if normalized["type"] == "button":
         normalized.setdefault("accent", "blue")
         normalized["require_confirm"] = bool(item.get("require_confirm", False))
@@ -407,17 +438,21 @@ def find_action(action_id: str) -> dict[str, Any] | None:
 
 
 def update_action_value(action_id: str, value: Any) -> None:
-    """回写 toggle / slider 的当前值（供服务端推送真实状态）。"""
-    items = load_orderlist()
-    changed = False
-    for item in items:
-        if item.get("action_id") == action_id:
-            if item.get("value") != value:
+    """回写 toggle / slider 的当前值（供服务端推送真实状态）。
+
+    值回写是「读整个 orderlist、改一条、写回去」，而 ACTION_EXEC 已经是后台任务并发
+    执行的，两个回写各自读到同一份旧数据就会互相覆盖对方刚写的那条。所以整段读改写
+    放进同一把文件锁里串行；锁是可重入的，read_json / write_json 内部再取一次也没事。
+    """
+    with _lock_for(ORDERLIST_PATH):
+        items = load_orderlist()
+        for item in items:
+            if item.get("action_id") == action_id:
+                if item.get("value") == value:
+                    return
                 item["value"] = value
-                changed = True
-            break
-    if changed:
-        save_orderlist(items)
+                save_orderlist(items)
+                return
 
 
 def _launch_command() -> str:

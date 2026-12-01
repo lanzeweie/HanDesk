@@ -8,15 +8,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-import subprocess
 import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from config import store
+from control import process
 
 router = APIRouter(prefix="/editor")
 
@@ -24,16 +25,42 @@ logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"}
+# Host 头里允许出现的本机名字（已剥掉端口）。
+_LOCAL_HOST_NAMES = {"127.0.0.1", "localhost", "::1", "[::1]"}
 _EDITOR_HEADER = "x-handeck-editor"
 
-# 测试跑的是用户刚写的命令，卡住就说明它自己不会退出，超时给个准话比一直转圈强。
-TEST_TIMEOUT_SECONDS = 10
-_OUTPUT_LIMIT = 8000
+# 测试是给人边跑边看的，判断「卡住」的标准不是总时长，而是「多久没有新的输出」。
+# 编译、打包、拉取这类大命令可以跑几分钟，只要它一直在吐东西就一直让它跑。
+TEST_IDLE_SECONDS = 15   # 连续这么久没有任何输出 → 判定它在等一个不会来的输入
+TEST_MAX_SECONDS = 300   # 总时长上限，和手机端「等待完成」的 300 秒对齐
+# run_id → 进程：页面上点「停止」时要连整棵进程树一起收掉。
+_TEST_RUNS: dict[str, object] = {}
+
+
+def _host_only(value: str) -> str:
+    """剥掉 Host 头里的端口：`[::1]:5202` → `[::1]`，`127.0.0.1:5202` → `127.0.0.1`。
+
+    IPv6 的冒号关在方括号里，不能按「最后一个冒号」硬切；没写端口就原样返回。
+    """
+    value = (value or "").strip()
+    if value.startswith("["):
+        end = value.find("]")
+        return value[: end + 1] if end != -1 else value
+    if value.count(":") == 1:
+        return value.split(":", 1)[0]
+    return value
 
 
 def _require_local(request: Request) -> None:
+    # 第一层：对端地址必须是回环。
     host = getattr(getattr(request, "client", None), "host", "") or ""
     if host not in _LOCAL_HOSTS:
+        raise HTTPException(status_code=403, detail="编辑器只允许在本机打开")
+    # 第二层：Host 头也必须是本机名字。DNS rebinding 让恶意域名解析到 127.0.0.1，
+    # 对端地址那层照样过关，只有 Host 头还露着那个域名——这一层就是拦它的。
+    raw_host = request.headers.get("host") or ""
+    if _host_only(raw_host).lower() not in _LOCAL_HOST_NAMES:
+        logger.warning("拒绝编辑器请求：Host 头不是本机（%s）", raw_host or "缺失")
         raise HTTPException(status_code=403, detail="编辑器只允许在本机打开")
 
 
@@ -77,6 +104,7 @@ async def get_state(request: Request) -> dict:
         "server_name": store.get_server_name(),
         "port": store.get_port(),
         "version": store.SERVER_VERSION,
+        "community_url": store.get_community_url(),
         "items": store.load_orderlist(),
     }
 
@@ -106,6 +134,62 @@ async def put_orderlist(request: Request) -> dict:
         pass
 
     return {"ok": True, "items": store.load_orderlist()}
+
+
+# --------------------------------------------------------------------------- #
+# 已配对设备
+# --------------------------------------------------------------------------- #
+
+
+def _device_rows() -> list[dict]:
+    """手机列表：白名单里的设备 + 此刻是否在线。"""
+    try:
+        import ws_handler
+
+        online = set(ws_handler.online_device_ids())
+    except Exception:  # pragma: no cover - 事件循环没起来时按全离线处理
+        online = set()
+
+    rows = []
+    for device in store.load_devices():
+        device_id = str(device.get("device_id") or "")
+        rows.append(
+            {
+                "device_id": device_id,
+                "name": str(device.get("name") or "未命名设备"),
+                "paired_at": str(device.get("paired_at") or ""),
+                "last_seen": str(device.get("last_seen") or ""),
+                "online": device_id in online,
+            }
+        )
+    return rows
+
+
+@router.get("/api/devices")
+async def get_devices(request: Request) -> dict:
+    _require_local(request)
+    return {"devices": _device_rows()}
+
+
+@router.delete("/api/devices/{device_id}")
+async def delete_device(device_id: str, request: Request) -> dict:
+    _require_local(request)
+    if request.headers.get(_EDITOR_HEADER) != "1":
+        raise HTTPException(status_code=403, detail="缺少编辑器请求头")
+
+    if not store.remove_device(device_id):
+        raise HTTPException(status_code=404, detail="这台设备已经不在名单里")
+
+    logger.info("解除配对: %s", device_id)
+    # 在线的连接要立刻断开，手机那边会收到 AUTH_FAIL 1004 并提示重新配对。
+    try:
+        import ws_handler
+
+        ws_handler.schedule_disconnect_device(device_id)
+    except Exception:  # pragma: no cover - 事件循环不在时白名单已经删掉了
+        logger.warning("断开在线连接失败: %s", device_id, exc_info=True)
+
+    return {"devices": _device_rows()}
 
 
 # --------------------------------------------------------------------------- #
@@ -157,98 +241,98 @@ async def put_identity(request: Request) -> dict:
 # --------------------------------------------------------------------------- #
 
 
-def _decode(raw: bytes) -> str:
-    """控制台输出的编码靠猜：中文 Windows 的 cmd 吐 GBK，有些工具吐 UTF-8。
+def _line(payload: dict) -> bytes:
+    """NDJSON：一行一个事件，前端边收边渲染。"""
+    return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
 
-    两种都试，谁解出来的汉字多就用谁；一样多时用 UTF-8（严格解码能过的那份）。
+
+async def _pump_lines(reader, name: str, queue: "asyncio.Queue") -> None:
+    """按行读：控制台输出本来就是行的，行边界不会把中文切成两半。
+
+    解码器和手机上那条执行链路共用一份：编码要按第一块定调子，逐行硬猜会把
+    同一个流里的前后两行解成两种编码。
     """
-    candidates = []
-    for charset in ("utf-8", "gbk"):
-        try:
-            candidates.append(raw.decode(charset))
-        except UnicodeDecodeError:
-            continue
-    if not candidates:
-        return raw.decode("utf-8", errors="replace")
-    if len(candidates) == 1:
-        return candidates[0]
-
-    def han_count(text: str) -> int:
-        return sum(1 for ch in text if '\u3400' <= ch <= '\u9fff' or '\u3000' <= ch <= '\u303f')
-
-    utf8_text, gbk_text = candidates[0], candidates[1]
-    return gbk_text if han_count(gbk_text) > han_count(utf8_text) else utf8_text
+    decoder = process.StreamDecoder()
+    while True:
+        line = await reader.readline()
+        if not line:
+            break
+        await queue.put((name, decoder.feed(line)))
+    await queue.put((name, None))
 
 
-def _wrap(command: str, shell: str) -> list[str]:
-    """和真正执行时用同一套包装，测出来的结果才有意义。"""
-    try:
-        import ws_handler
-
-        return ws_handler._wrap_command(command, shell)
-    except Exception:  # pragma: no cover - ws_handler 不可用时退回等价写法
-        if shell == "powershell":
-            return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
-        return ["cmd.exe", "/c", command]
-
-
-def _kill_tree(proc: subprocess.Popen) -> None:
-    """cmd.exe 被结束不代表它启动的子进程结束，得连子孙一起收掉。"""
-    try:
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-            capture_output=True,
-            timeout=5,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, subprocess.SubprocessError):
-        proc.kill()
-
-
-def _run(command: str, shell: str) -> dict:
+async def _stream_test(command: str, shell: str):
+    """边跑边推。停止条件只看「多久没输出」，不看「总共跑了多久」。"""
+    run_id = str(int(time.time() * 1000))
     started = time.perf_counter()
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        proc = subprocess.Popen(
-            _wrap(command, shell),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            creationflags=flags,
+        proc = await asyncio.create_subprocess_exec(
+            *process.wrap_command(command, shell),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=process.hidden_flags(True),
         )
     except OSError as exc:
-        raise HTTPException(status_code=400, detail=f"命令启动不了：{exc}") from exc
+        yield _line({"done": True, "started": False, "message": f"命令启动不了：{exc}"})
+        return
 
-    def elapsed() -> int:
-        return int((time.perf_counter() - started) * 1000)
+    _TEST_RUNS[run_id] = proc
+    yield _line({"run_id": run_id})
 
+    queue: "asyncio.Queue" = asyncio.Queue()
+    pumps = [
+        asyncio.create_task(_pump_lines(proc.stdout, "stdout", queue)),
+        asyncio.create_task(_pump_lines(proc.stderr, "stderr", queue)),
+    ]
+    ended = None  # None = 自己跑完；idle / max = 被我们停掉
     try:
-        stdout, stderr = proc.communicate(timeout=TEST_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        _kill_tree(proc)
-        try:
-            stdout, stderr = proc.communicate(timeout=3)
-        except subprocess.TimeoutExpired:
-            stdout, stderr = b"", b""
-        return {
-            "timed_out": True,
-            "timeout": TEST_TIMEOUT_SECONDS,
-            "duration_ms": elapsed(),
-            "stdout": _decode(stdout or b"")[-_OUTPUT_LIMIT:],
-            "stderr": _decode(stderr or b"")[-_OUTPUT_LIMIT:],
-        }
+        closed = 0
+        while closed < 2:
+            elapsed = time.perf_counter() - started
+            if elapsed >= TEST_MAX_SECONDS:
+                ended = "max"
+                break
+            budget = min(TEST_IDLE_SECONDS, TEST_MAX_SECONDS - elapsed)
+            try:
+                name, text = await asyncio.wait_for(queue.get(), budget)
+            except asyncio.TimeoutError:
+                ended = "idle"
+                break
+            if text is None:
+                closed += 1
+                continue
+            yield _line({"stream": name, "text": text})
 
-    return {
-        "timed_out": False,
+        if ended:
+            await process.kill_tree(proc.pid)
+        try:
+            await asyncio.wait_for(proc.wait(), 5)
+        except asyncio.TimeoutError:
+            pass
+    finally:
+        _TEST_RUNS.pop(run_id, None)
+        for task in pumps:
+            task.cancel()
+        await asyncio.gather(*pumps, return_exceptions=True)
+        # 前端断开（关页面 / 点停止）会把生成器直接掐掉，进程不能留在后台。
+        if proc.returncode is None:
+            asyncio.get_running_loop().create_task(process.kill_tree(proc.pid))
+
+    payload = {
+        "done": True,
         "returncode": proc.returncode,
-        "duration_ms": elapsed(),
-        "stdout": _decode(stdout or b"")[-_OUTPUT_LIMIT:],
-        "stderr": _decode(stderr or b"")[-_OUTPUT_LIMIT:],
+        "duration_ms": int((time.perf_counter() - started) * 1000),
+        "idle_seconds": TEST_IDLE_SECONDS,
+        "max_seconds": TEST_MAX_SECONDS,
     }
+    if ended:
+        payload["stopped"] = ended
+    yield _line(payload)
 
 
 @router.post("/api/test")
-async def test_command(request: Request) -> dict:
+async def test_command(request: Request) -> StreamingResponse:
     _require_local(request)
     if request.headers.get(_EDITOR_HEADER) != "1":
         raise HTTPException(status_code=403, detail="缺少编辑器请求头")
@@ -263,4 +347,25 @@ async def test_command(request: Request) -> dict:
         raise HTTPException(status_code=400, detail="命令太长，拆成一条脚本更稳")
 
     logger.info("编辑器测试命令（%s）：%s", shell, command)
-    return await asyncio.to_thread(_run, command, shell)
+    return StreamingResponse(
+        _stream_test(command, shell),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/api/test/stop")
+async def stop_test(request: Request) -> dict:
+    _require_local(request)
+    if request.headers.get(_EDITOR_HEADER) != "1":
+        raise HTTPException(status_code=403, detail="缺少编辑器请求头")
+
+    body = await request.json()
+    body = body if isinstance(body, dict) else {}
+    run_id = str(body.get("run_id") or "")
+    proc = _TEST_RUNS.get(run_id)
+    if proc is None:
+        return {"stopped": False}
+    await process.kill_tree(proc.pid)
+    return {"stopped": True}
+

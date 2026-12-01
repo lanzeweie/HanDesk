@@ -7,7 +7,9 @@
         state: '/editor/api/state',
         save: '/editor/api/orderlist',
         test: '/editor/api/test',
+        testStop: '/editor/api/test/stop',
         identity: '/editor/api/identity',
+        devices: '/editor/api/devices',
     };
 
     const SVG = window.HAN_DECK_SVG || {};
@@ -37,6 +39,7 @@
         selectedId: null,
         dirty: false,
         serverName: '',
+        communityUrl: '',
         dragging: null,
     };
 
@@ -303,6 +306,7 @@
         $('form-empty').classList.toggle('hidden', !!item);
         $('form-fields').classList.toggle('hidden', !item);
         $('btn-delete').disabled = !item;
+        $('btn-export').disabled = !item;
         if (!item) return;
 
         $('f-title').value = item.title || '';
@@ -422,6 +426,14 @@
                 { value: 'normal', label: '显示' },
             ], hidden, 'sm', false));
 
+        markup += inlineItem('显示回执',
+            '打开后，手机上这张卡片能看到每次执行的时间、退出码和输出。' +
+            '运行方式选「等待完成」时，输出会边跑边刷到手机上；选「启动即走」时，跑完记一条。',
+            '<div class="inline-switch">' +
+            '<button class="switch" id="f-receipt" role="switch" aria-checked="' +
+            (item._receipt ? 'true' : 'false') + '"></button>' +
+            '</div>');
+
         markup += inlineItem('安全确认',
             '打开后，手机上执行前先弹一次确认框，点「确定」才执行。',
             '<div class="inline-switch">' +
@@ -436,7 +448,27 @@
             '</div>';
 
         return '<div class="inline-row span-2">' + markup + '</div>' +
+            '<div class="note-strip span-2 hidden" id="receipt-note"></div>' +
             '<div class="warn-strip span-2 hidden" id="warn-strip"></div>';
+    }
+
+    /** 回执这条线最容易踩的坑：程序不自己退出，就永远没有回执。 */
+    function receiptNote(item) {
+        if (!item._receipt) return '';
+        if (item._wait) {
+            return '命令要自己退出才有回执。任务管理器这类打开后一直不关的程序，' +
+                '会跑满 5 分钟被强制结束。';
+        }
+        return '程序一起来就先回一条「已启动」。真正的回执要等它自己退出，' +
+            '任务管理器这类可能永远等不到。';
+    }
+
+    function paintReceiptNote(item) {
+        const note = $('receipt-note');
+        if (!note) return;
+        const text = receiptNote(item);
+        note.textContent = text;
+        note.classList.toggle('hidden', !text);
     }
 
     function renderExec(item) {
@@ -494,6 +526,8 @@
             const node = $('cmd-' + key);
             if (node) node.value = item[fields[key]] || '';
         });
+
+        paintReceiptNote(item);
     }
 
     function renderSafety(item) {
@@ -518,7 +552,52 @@
         return 0;
     }
 
+    // 正在跑的测试：同一时刻只允许一个，按钮就地变成「停止」。
+    const testRun = { controller: null, runId: null };
+
+    const LIVE_LIMIT = 40000; // 前端只留这么多字符，超了掐头（用户关心的是最后几行）
+
+    function clip(text) {
+        return text.length > LIVE_LIMIT ? text.slice(text.length - LIVE_LIMIT) : text;
+    }
+
+    function setTestButton(button, running) {
+        if (!button.dataset.label) {
+            button.dataset.label = button.innerHTML;
+        }
+        button.innerHTML = running ? '<span>停止</span>' : button.dataset.label;
+        button.classList.toggle('stopping', running);
+    }
+
+    function paintLive(out, head, stdout, stderr) {
+        out.className = 'test-out running';
+        out.innerHTML =
+            '<div class="test-head">' + esc(head) + '</div>' +
+            (stdout || stderr
+                ? '<pre class="test-body">' + esc(stdout) +
+                  (stderr ? '<span class="test-err">' + esc(stderr) + '</span>' : '') + '</pre>'
+                : '<div class="test-empty">还没有输出。</div>');
+    }
+
+    function stopTest() {
+        const runId = testRun.runId;
+        if (runId) {
+            fetch(API.testStop, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-HanDeck-Editor': '1' },
+                body: JSON.stringify({ run_id: runId }),
+            }).catch(() => {});
+        }
+        if (testRun.controller) testRun.controller.abort();
+    }
+
     async function runTest(button) {
+        // 已经在跑：这次点击的意思是「停下」。
+        if (testRun.controller) {
+            stopTest();
+            return;
+        }
+
         const item = current();
         if (!item) return;
 
@@ -534,9 +613,14 @@
 
         const rendered = command.replace(/\{value\}/g, String(sampleValue(item, key)));
         out.classList.remove('hidden');
-        out.className = 'test-out running';
-        out.innerHTML = '<div class="test-head">正在执行</div>';
-        button.disabled = true;
+        paintLive(out, '正在执行', '', '');
+        setTestButton(button, true);
+
+        const controller = new AbortController();
+        testRun.controller = controller;
+        testRun.runId = null;
+        let stdout = '';
+        let stderr = '';
 
         try {
             const response = await fetch(API.test, {
@@ -546,39 +630,114 @@
                     command: rendered,
                     shell: item._shell === 'powershell' ? 'powershell' : 'cmd',
                 }),
+                signal: controller.signal,
             });
-            const data = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(data.detail || ('HTTP ' + response.status));
-            paintTestResult(out, data);
+            if (!response.ok) {
+                const data = await response.json().catch(() => ({}));
+                throw new Error(data.detail || ('HTTP ' + response.status));
+            }
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            while (true) {
+                const chunk = await reader.read();
+                if (chunk.done) break;
+                buffer += decoder.decode(chunk.value, { stream: true });
+                let index;
+                while ((index = buffer.indexOf('\n')) >= 0) {
+                    const line = buffer.slice(0, index).trim();
+                    buffer = buffer.slice(index + 1);
+                    if (!line) continue;
+                    let event;
+                    try {
+                        event = JSON.parse(line);
+                    } catch (err) {
+                        continue;
+                    }
+                    if (event.run_id) {
+                        testRun.runId = event.run_id;
+                        continue;
+                    }
+                    if (event.done) {
+                        paintTestDone(out, event, stdout, stderr);
+                        continue;
+                    }
+                    if (event.stream && event.text) {
+                        if (event.stream === 'stderr') stderr = clip(stderr + event.text);
+                        else stdout = clip(stdout + event.text);
+                        paintLive(out, '正在执行', stdout, stderr);
+                    }
+                }
+            }
         } catch (error) {
             out.className = 'test-out fail';
-            out.innerHTML =
-                '<div class="test-head">没跑起来</div>' +
-                '<pre class="test-body">' + esc(error.message || String(error)) + '</pre>';
+            if (error && error.name === 'AbortError') {
+                out.innerHTML =
+                    '<div class="test-head">已经停掉</div>' +
+                    (stdout || stderr
+                        ? '<pre class="test-body">' + esc(stdout) +
+                          (stderr ? '<span class="test-err">' + esc(stderr) + '</span>' : '') + '</pre>'
+                        : '');
+            } else {
+                out.innerHTML =
+                    '<div class="test-head">没跑起来</div>' +
+                    '<pre class="test-body">' + esc(friendlyNetError(error)) + '</pre>';
+            }
         } finally {
-            button.disabled = false;
+            testRun.controller = null;
+            testRun.runId = null;
+            setTestButton(button, false);
         }
     }
 
-    function paintTestResult(out, data) {
-        if (data.timed_out) {
+    /** 浏览器的 "Failed to fetch" 只说明请求没走通，人话是「服务不在了」。 */
+    function friendlyNetError(error) {
+        const raw = (error && error.message) || String(error || '');
+        if (/Failed to fetch|NetworkError|Load failed|net::ERR/i.test(raw)) {
+            return '连不上本机服务：HanDeck 可能已经退出。重新启动后再点测试。';
+        }
+        return raw || '测试没有跑完';
+    }
+
+    function paintTestDone(out, data, stdout, stderr) {
+        const body =
+            stdout || stderr
+                ? '<pre class="test-body">' + esc(stdout) +
+                  (stderr ? '<span class="test-err">' + esc(stderr) + '</span>' : '') + '</pre>'
+                : '';
+
+        if (data.started === false) {
+            out.className = 'test-out fail';
+            out.innerHTML = '<div class="test-head">没跑起来</div>' +
+                '<pre class="test-body">' + esc(data.message || '') + '</pre>';
+            return;
+        }
+
+        if (data.stopped === 'idle') {
             out.className = 'test-out fail';
             out.innerHTML =
-                '<div class="test-head">超过 ' + num(data.timeout, 10) + ' 秒还没结束</div>' +
-                '<div class="test-empty">命令可能还在后台跑，或者它在等一个不会来的输入。' +
-                '确认它真的能自己退出，再把它放进指令。</div>';
+                '<div class="test-head">' + num(data.idle_seconds, 15) + ' 秒没有任何输出，已经停掉</div>' +
+                '<div class="test-empty">命令可能卡在等输入，或者它自己不会退出。' +
+                '要看到这条命令的真实结果，改用带输出的循环再试。</div>' + body;
+            return;
+        }
+
+        if (data.stopped === 'max') {
+            out.className = 'test-out fail';
+            out.innerHTML =
+                '<div class="test-head">跑满 ' + num(data.max_seconds, 300) + ' 秒，已经停掉</div>' +
+                '<div class="test-empty">这么大的活建议写成脚本，勾上「显示回执」，' +
+                '在手机上边跑边看。</div>' + body;
             return;
         }
 
         const ok = data.returncode === 0;
-        const output = [data.stdout, data.stderr].filter((part) => part && part.trim()).join('\n').trim();
         out.className = 'test-out ' + (ok ? 'ok' : 'fail');
         out.innerHTML =
             '<div class="test-head">' + (ok ? '跑通了' : '命令返回了错误') +
             ' · 退出码 ' + esc(data.returncode) + ' · ' + esc(data.duration_ms) + ' 毫秒</div>' +
-            (output
-                ? '<pre class="test-body">' + esc(output) + '</pre>'
-                : '<div class="test-empty">命令跑完了，没有输出。</div>');
+            (body || '<div class="test-empty">命令跑完了，没有输出。</div>');
     }
 
     // ------------------------------------------------------------ 选中 / 新建 / 删除
@@ -593,7 +752,21 @@
     }
 
     function addItem() {
-        const item = {
+        const item = blankItem();
+        state.items.push(item);
+        state.selectedId = item.action_id;
+        markDirty(true);
+        renderList();
+        renderForm();
+        renderPreview();
+        const title = $('f-title');
+        title.focus();
+        title.select();
+    }
+
+    /** 新建和导入共用同一份字段骨架，少一处漏字段就少一个 bug。 */
+    function blankItem() {
+        return {
             action_id: newId(),
             title: '新指令',
             subtitle: '',
@@ -609,21 +782,13 @@
             _shell: 'cmd',
             _wait: false,
             _hidden: true,
+            _receipt: false,
             min: 0,
             max: 100,
             step: 1,
             unit: '',
             value: false,
         };
-        state.items.push(item);
-        state.selectedId = item.action_id;
-        markDirty(true);
-        renderList();
-        renderForm();
-        renderPreview();
-        const title = $('f-title');
-        title.focus();
-        title.select();
     }
 
     function deleteItem() {
@@ -675,6 +840,7 @@
         out._shell = item._shell === 'powershell' ? 'powershell' : 'cmd';
         out._wait = !!item._wait;
         out._hidden = item._hidden !== false;
+        out._receipt = !!item._receipt;
         return out;
     }
 
@@ -707,7 +873,7 @@
     }
 
     async function save() {
-        if (!validate()) return;
+        if (!validate()) return false;
         const button = $('btn-save');
         button.disabled = true;
         try {
@@ -728,12 +894,201 @@
             renderForm();
             renderPreview();
             toast('已保存，手机上会立刻换成新的');
+            return true;
         } catch (error) {
             markDirty(true);
             toast('保存失败：' + (error.message || error));
+            return false;
         } finally {
             button.disabled = !state.dirty;
         }
+    }
+
+    // ------------------------------------------------------------ 指令社区
+    //
+    // 社区就是一张公开的在线表格：卡片导出成一段 JSON 贴上去，别人复制回来导入。
+    // 这里不联网同步，只做「打开链接 + 复制/读取剪贴板 + 解析粘进来的内容」。
+
+    // 导入时认的字段：和 orderlist.json 一一对应。action_id 一律重新生成，
+    // _handler 不收——那是这台电脑上的内置执行源，别人的机器上没有。
+    const IMPORT_KEYS = [
+        'title', 'subtitle', 'icon', 'accent', 'type', 'span', 'require_confirm', 'confirm_msg',
+        '_exec', '_exec_on', '_exec_off', '_shell', '_wait', '_hidden', '_receipt',
+        'min', 'max', 'step', 'unit', 'value',
+    ];
+
+    async function copyText(text) {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+            return;
+        }
+        const node = document.createElement('textarea');
+        node.value = text;
+        node.style.position = 'fixed';
+        node.style.top = '-9999px';
+        document.body.appendChild(node);
+        node.select();
+        document.execCommand('copy');
+        node.remove();
+    }
+
+    async function exportItem() {
+        const item = current();
+        if (!item) return;
+        const payload = sanitize(item);
+        delete payload.action_id;
+        delete payload._handler;
+        try {
+            await copyText(JSON.stringify(payload, null, 2));
+            toast('已复制「' + (item.title || '未命名') + '」，粘到命令社区就行');
+        } catch (error) {
+            toast('复制失败，浏览器不让写剪贴板');
+        }
+    }
+
+    function openCommunity() {
+        if (!state.communityUrl) {
+            toast('还没有配社区地址');
+            return;
+        }
+        window.open(state.communityUrl, '_blank', 'noopener');
+    }
+
+    /** 社区里贴过来的东西五花八门：代码块包着、''' 包着、行尾带逗号、一条或多条。 */
+    function readImportText(text) {
+        let raw = String(text || '').trim();
+        if (!raw) throw new Error('还没有粘内容');
+        raw = raw.replace(/^```[a-zA-Z]*\s*/, '').replace(/```$/, '').trim();
+        if (raw.startsWith("'''") && raw.endsWith("'''")) raw = raw.slice(3, -3).trim();
+        if (raw.endsWith(',')) raw = raw.slice(0, -1).trim();
+
+        try {
+            const data = JSON.parse(raw);
+            return Array.isArray(data) ? data : [data];
+        } catch (error) {
+            // 一行一条地贴也认
+            const lines = raw.split('\n').map((line) => line.trim().replace(/,$/, '')).filter(Boolean);
+            return lines.map((line) => JSON.parse(line));
+        }
+    }
+
+    function importedItem(raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const source = Object.assign({}, raw);
+        // 上个项目的社区表把命令放在 datacommand 里，顺手接过来。
+        if (!source._exec && typeof source.datacommand === 'string') {
+            source._exec = source.datacommand.replace(/^cmd\.exe\s*\/c\s+/i, '');
+        }
+        if (!String(source.title || '').trim()) return null;
+
+        const item = blankItem();
+        IMPORT_KEYS.forEach((key) => {
+            if (source[key] !== undefined) item[key] = source[key];
+        });
+        item.title = String(item.title).trim();
+        item.subtitle = String(item.subtitle || '').trim();
+        const type = String(item.type || 'button').toLowerCase();
+        item.type = ['button', 'toggle', 'slider'].indexOf(type) >= 0 ? type : 'button';
+        item.span = Number(item.span) === 2 ? 2 : 1;
+        item.require_confirm = !!item.require_confirm;
+        item._shell = item._shell === 'powershell' ? 'powershell' : 'cmd';
+        item._wait = !!item._wait;
+        item._hidden = item._hidden !== false;
+        item._receipt = !!item._receipt;
+        if (item.type === 'toggle') {
+            item.value = !!item.value;
+        } else if (item.type === 'slider') {
+            item.min = num(item.min, 0);
+            item.max = num(item.max, 100);
+            item.step = Math.max(1, num(item.step, 1));
+            item.unit = String(item.unit || '').slice(0, 6);
+            item.value = num(item.value, item.min);
+        } else {
+            item.value = false;
+        }
+        return item;
+    }
+
+    function showImportError(text) {
+        const box = $('import-error');
+        box.textContent = text;
+        box.classList.remove('hidden');
+    }
+
+    async function runImport() {
+        $('import-error').classList.add('hidden');
+
+        let rows;
+        try {
+            rows = readImportText($('import-text').value);
+        } catch (error) {
+            showImportError('这段内容不是有效的 JSON，检查一下是不是复制完整了');
+            return;
+        }
+
+        const items = rows.map(importedItem).filter(Boolean);
+        if (!items.length) {
+            showImportError('这段内容里没有能用的指令');
+            return;
+        }
+
+        state.items = state.items.concat(items);
+        state.selectedId = items[0].action_id;
+        markDirty(true);
+        renderList();
+        renderForm();
+        renderPreview();
+        closeImport();
+
+        if (!(await save())) return;
+        toast(items.length === rows.length
+            ? '已导入 ' + items.length + ' 条，手机上已经能用'
+            : '已导入 ' + items.length + ' 条，另有 ' + (rows.length - items.length) + ' 条认不出来');
+    }
+
+    async function pasteClipboard() {
+        try {
+            const text = await navigator.clipboard.readText();
+            if (!text || !text.trim()) {
+                toast('剪贴板是空的');
+                return;
+            }
+            $('import-text').value = text;
+            $('import-error').classList.add('hidden');
+        } catch (error) {
+            toast('读不到剪贴板，在输入框里按 Ctrl+V');
+        }
+    }
+
+    function openImport() {
+        $('import-modal').classList.remove('hidden');
+        $('import-text').value = '';
+        $('import-error').classList.add('hidden');
+        setTimeout(() => $('import-text').focus(), 30);
+    }
+
+    function closeImport() {
+        $('import-modal').classList.add('hidden');
+    }
+
+    function bindCommunity() {
+        $('btn-import').addEventListener('click', openImport);
+        $('btn-export').addEventListener('click', exportItem);
+        $('btn-community').addEventListener('click', openCommunity);
+        $('btn-paste').addEventListener('click', pasteClipboard);
+        $('btn-import-do').addEventListener('click', runImport);
+        $('btn-close-import').addEventListener('click', closeImport);
+        $('import-modal').addEventListener('click', (event) => {
+            if (event.target === $('import-modal')) closeImport();
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') closeImport();
+            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter'
+                && !$('import-modal').classList.contains('hidden')) {
+                event.preventDefault();
+                runImport();
+            }
+        });
     }
 
     // ------------------------------------------------------------ 图标选择
@@ -1003,6 +1358,15 @@
                 return;
             }
 
+            const receiptSwitch = event.target.closest('#f-receipt');
+            if (receiptSwitch) {
+                item._receipt = !item._receipt;
+                receiptSwitch.setAttribute('aria-checked', item._receipt ? 'true' : 'false');
+                markDirty(true);
+                paintReceiptNote(item);
+                return;
+            }
+
             const segment = event.target.closest('.segmented button[data-value]');
             if (!segment) return;
             const group = segment.parentElement;
@@ -1012,6 +1376,7 @@
                 item._shell = value;
             } else if (group.id === 'f-mode') {
                 item._wait = value === 'wait';
+                paintReceiptNote(item);
             } else if (group.id === 'f-window') {
                 item._hidden = value !== 'normal';
             } else {
@@ -1054,56 +1419,118 @@
         $('btn-save-icon').innerHTML = icon('check');
         $('btn-add-icon').innerHTML = icon('plus');
         $('btn-delete-icon').innerHTML = icon('trash-2');
+        $('btn-import-icon').innerHTML = icon('download');
+        $('btn-export-icon').innerHTML = icon('upload');
+        $('btn-community-icon').innerHTML = icon('globe');
+        $('btn-paste-icon').innerHTML = icon('clipboard');
+        $('btn-close-import').innerHTML = icon('x');
+        $('btn-devices-icon').innerHTML = icon('shield-check');
+        $('btn-close-devices').innerHTML = icon('x');
     }
 
-    // ------------------------------------------------------------ 拖动改列宽
+    // ------------------------------------------------------------ 已配对设备
 
-    const COL_KEY = 'handeck_editor_col_a';
+    function deviceTime(iso) {
+        const match = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+        if (!match) return '';
+        return match[2] + '-' + match[3] + ' ' + match[4] + ':' + match[5];
+    }
 
-    function bindGutter() {
-        const gutter = $('gutter');
-        const listPanel = $('list-panel');
-        const root = document.documentElement;
-        let startX = 0;
-        let startWidth = 0;
-        let moving = false;
+    function disarm(button) {
+        clearTimeout(button.armTimer);
+        delete button.dataset.armed;
+        button.classList.remove('armed');
+        button.disabled = false;
+        button.textContent = '移除';
+    }
 
+    async function removeDevice(button, device) {
+        button.disabled = true;
+        button.textContent = '移除中…';
         try {
-            const saved = localStorage.getItem(COL_KEY);
-            if (saved) root.style.setProperty('--col-a', saved);
+            const response = await fetch(API.devices + '/' + encodeURIComponent(device.device_id), {
+                method: 'DELETE',
+                headers: { 'X-HanDeck-Editor': '1' },
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.detail || 'HTTP ' + response.status);
+            renderDevices(data.devices || []);
+            toast('已移除「' + device.name + '」');
         } catch (error) {
-            /* 隐私模式下拿不到 localStorage，用默认宽度 */
+            disarm(button);
+            toast('移除失败：' + (error.message || error));
+        }
+    }
+
+    /** 第一次点换成「确定移除」，三秒不动就退回原样，省掉一层弹窗。 */
+    function onRemoveClick(button, device) {
+        if (button.dataset.armed === '1') {
+            removeDevice(button, device);
+            return;
+        }
+        button.dataset.armed = '1';
+        button.classList.add('armed');
+        button.textContent = '确定移除';
+        button.armTimer = setTimeout(() => disarm(button), 3000);
+    }
+
+    function renderDevices(devices) {
+        const list = $('device-list');
+        list.innerHTML = '';
+        if (!devices.length) {
+            list.innerHTML = '<div class="empty">还没有手机配对过</div>';
+            return;
         }
 
-        gutter.addEventListener('pointerdown', (event) => {
-            if (event.button !== 0) return;
-            event.preventDefault();
-            moving = true;
-            startX = event.clientX;
-            startWidth = listPanel.getBoundingClientRect().width;
-            gutter.setPointerCapture(event.pointerId);
-            document.body.classList.add('resizing');
+        devices.forEach((device) => {
+            const seen = deviceTime(device.last_seen);
+            const row = document.createElement('div');
+            row.className = 'device-row';
+            row.innerHTML =
+                '<div class="device-info">' +
+                '<div class="device-name"></div>' +
+                '<div class="device-meta">' +
+                esc(seen ? '最近连接 ' + seen : '还没有连过') +
+                '</div></div>' +
+                '<span class="device-badge' + (device.online ? ' online' : '') + '">' +
+                (device.online ? '在线' : '离线') +
+                '</span>' +
+                '<button class="device-remove" type="button">移除</button>';
+            row.querySelector('.device-name').textContent = device.name || '未命名设备';
+            row.querySelector('.device-remove').addEventListener('click', (event) => {
+                onRemoveClick(event.currentTarget, device);
+            });
+            list.appendChild(row);
         });
+    }
 
-        gutter.addEventListener('pointermove', (event) => {
-            if (!moving) return;
-            const next = Math.round(startWidth + event.clientX - startX);
-            root.style.setProperty('--col-a', Math.min(900, Math.max(240, next)) + 'px');
-        });
-
-        function stop() {
-            if (!moving) return;
-            moving = false;
-            document.body.classList.remove('resizing');
-            try {
-                localStorage.setItem(COL_KEY, root.style.getPropertyValue('--col-a'));
-            } catch (error) {
-                /* 存不下就算了，下次还是默认宽度 */
-            }
+    async function openDevices() {
+        $('devices-modal').classList.remove('hidden');
+        $('device-list').innerHTML = '<div class="empty">正在读取…</div>';
+        try {
+            const response = await fetch(API.devices);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.detail || 'HTTP ' + response.status);
+            renderDevices(data.devices || []);
+        } catch (error) {
+            $('device-list').innerHTML =
+                '<div class="empty">读取设备列表失败：' + esc(error.message || error) + '</div>';
         }
+    }
 
-        gutter.addEventListener('pointerup', stop);
-        gutter.addEventListener('pointercancel', stop);
+    function closeDevices() {
+        $('devices-modal').classList.add('hidden');
+    }
+
+    function bindDevices() {
+        $('btn-devices').addEventListener('click', openDevices);
+        $('btn-close-devices').addEventListener('click', closeDevices);
+        $('devices-modal').addEventListener('click', (event) => {
+            if (event.target === $('devices-modal')) closeDevices();
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') closeDevices();
+        });
     }
 
     // ------------------------------------------------------------ 设备名
@@ -1182,8 +1609,9 @@
         paintStatic();
         initTips();
         bindList();
-        bindGutter();
         bindNameEdit();
+        bindDevices();
+        bindCommunity();
         bindForm();
         markDirty(false);
 
@@ -1193,6 +1621,7 @@
             const data = await response.json();
             state.items = (data.items || []).map((item) => Object.assign({}, item));
             state.serverName = data.server_name || '';
+            state.communityUrl = data.community_url || '';
             state.selectedId = state.items.length ? state.items[0].action_id : null;
             showName(state.serverName);
             $('brand-port').textContent = '端口 ' + data.port;

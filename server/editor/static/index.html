@@ -25,6 +25,9 @@
         </div>
     </div>
     <div class="topbar-actions">
+        <button class="btn btn-ghost" id="btn-devices" type="button">
+            <span class="btn-icon" id="btn-devices-icon"></span><span>设备</span>
+        </button>
         <span class="save-state" id="save-state">已保存</span>
         <button class="btn btn-primary" id="btn-save">
             <span class="btn-icon" id="btn-save-icon"></span><span>保存</span>
@@ -38,14 +41,18 @@
     <aside class="panel list-panel" id="list-panel">
         <div class="panel-head">
             <h1 class="panel-title" data-help="手机主界面上，这些卡片从上到下就是这个顺序。按住一条拖动，可以换位置。">指令</h1>
-            <button class="btn btn-ghost" id="btn-add">
-                <span class="btn-icon" id="btn-add-icon"></span><span>新建</span>
-            </button>
+            <div class="panel-actions">
+                <button class="btn btn-ghost" id="btn-import" type="button"
+                        data-help="从命令社区复制一段 JSON，粘进来就多一条一样的指令。">
+                    <span class="btn-icon" id="btn-import-icon"></span><span>导入</span>
+                </button>
+                <button class="btn btn-ghost" id="btn-add">
+                    <span class="btn-icon" id="btn-add-icon"></span><span>新建</span>
+                </button>
+            </div>
         </div>
         <div class="panel-body" id="action-list"></div>
     </aside>
-
-    <div class="gutter" id="gutter" role="separator" aria-orientation="vertical"></div>
 
     <!-- 编辑区 -->
     <section class="panel form-panel">
@@ -57,9 +64,15 @@
                 <section class="group">
                     <div class="group-head">
                         <h2 class="group-title" data-help="手机上这张卡片长什么样：标题、说明、图标、颜色。">卡片</h2>
-                        <button class="link-danger" id="btn-delete" type="button">
-                            <span class="btn-icon" id="btn-delete-icon"></span><span>删除</span>
-                        </button>
+                        <div class="group-actions">
+                            <button class="link-action" id="btn-export" type="button"
+                                    data-help="把这张卡片复制成一段 JSON，贴到命令社区里别人就能用。">
+                                <span class="btn-icon" id="btn-export-icon"></span><span>导出</span>
+                            </button>
+                            <button class="link-danger" id="btn-delete" type="button">
+                                <span class="btn-icon" id="btn-delete-icon"></span><span>删除</span>
+                            </button>
+                        </div>
                     </div>
 
                     <div class="group-grid">
@@ -150,6 +163,41 @@
 <div class="icon-pop hidden" id="icon-pop">
     <input class="input" id="icon-search" placeholder="搜图标：锁、音量、显示器" />
     <div class="icon-grid-scroll" id="icon-groups"></div>
+</div>
+
+<div class="modal hidden" id="devices-modal">
+    <div class="modal-card">
+        <div class="modal-head">
+            <h2 class="modal-title">已配对设备</h2>
+            <button class="modal-close" id="btn-close-devices" type="button" aria-label="关闭"></button>
+        </div>
+        <p class="modal-sub">移出后这台手机要重新扫码才能连上。</p>
+        <div class="device-list" id="device-list"></div>
+    </div>
+</div>
+
+<div class="modal hidden" id="import-modal">
+    <div class="modal-card">
+        <div class="modal-head">
+            <h2 class="modal-title">导入指令</h2>
+            <button class="modal-close" id="btn-close-import" type="button" aria-label="关闭"></button>
+        </div>
+        <p class="modal-sub">在命令社区里复制一条指令的 JSON，粘到下面的框里。</p>
+        <div class="import-row">
+            <button class="btn btn-ghost" id="btn-community" type="button">
+                <span class="btn-icon" id="btn-community-icon"></span><span>打开命令社区</span>
+            </button>
+            <button class="btn btn-ghost" id="btn-paste" type="button">
+                <span class="btn-icon" id="btn-paste-icon"></span><span>读剪贴板</span>
+            </button>
+        </div>
+        <textarea class="import-text" id="import-text" spellcheck="false"
+                  placeholder='{"title": "一键锁屏", "_exec": "rundll32.exe user32.dll,LockWorkStation"}'></textarea>
+        <div class="import-error hidden" id="import-error"></div>
+        <div class="modal-foot">
+            <button class="btn btn-primary" id="btn-import-do" type="button">导入</button>
+        </div>
+    </div>
 </div>
 
 <div class="tip" id="tip" role="tooltip"></div>

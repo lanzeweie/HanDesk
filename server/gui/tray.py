@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import logging
 import os
-import socket
 import threading
 from typing import TYPE_CHECKING, Callable
 
@@ -26,6 +25,7 @@ logger = logging.getLogger(__name__)
 _ID_PAIR_QR = wx.NewIdRef()
 _ID_PAIR_PIN = wx.NewIdRef()
 _ID_EDITOR = wx.NewIdRef()
+_ID_COMMUNITY = wx.NewIdRef()
 _ID_AUTOSTART = wx.NewIdRef()
 _ID_DATA_DIR = wx.NewIdRef()
 _ID_EXIT = wx.NewIdRef()
@@ -88,7 +88,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         online = len(self.runtime.online_device_ids())
         return (
             f"HanDeck · {store.get_server_name()}\n"
-            f"服务地址：{self._last_ip}:{store.get_port()}\n"
+            f"服务地址：{self._last_ip}:{self.runtime.effective_port}\n"
             f"在线设备：{online} 台"
         )
 
@@ -103,7 +103,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
                 ).start()
             signature = (
                 current_ip,
-                store.get_port(),
+                self.runtime.effective_port,
                 len(self.runtime.online_device_ids()),
                 store.get_server_name(),
                 store.is_autostart_enabled(),
@@ -126,7 +126,9 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         header.Enable(False)
         menu.Append(header)
 
-        address = wx.MenuItem(menu, wx.ID_ANY, f"服务地址：{self._last_ip}:{store.get_port()}")
+        address = wx.MenuItem(
+            menu, wx.ID_ANY, f"服务地址：{self._last_ip}:{self.runtime.effective_port}"
+        )
         address.Enable(False)
         menu.Append(address)
 
@@ -145,6 +147,9 @@ class HanDeckTray(wx.adv.TaskBarIcon):
 
         item_editor = menu.Append(_ID_EDITOR, "打开编辑器")
         self.Bind(wx.EVT_MENU, self._on_open_editor, item_editor)
+
+        item_community = menu.Append(_ID_COMMUNITY, "打开命令社区")
+        self.Bind(wx.EVT_MENU, self._on_open_community, item_community)
 
         item_autostart = menu.AppendCheckItem(_ID_AUTOSTART, "开机自启动")
         item_autostart.Check(store.is_autostart_enabled())
@@ -171,7 +176,8 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             session = pairing.start(
                 method,
                 ip=store.get_local_ipv4(),
-                port=store.get_port(),
+                # 二维码 / 口令里必须放实际监听端口，否则 --port 临时覆盖时手机连不上。
+                port=self.runtime.effective_port,
                 name=store.get_server_name(),
                 mac=store.get_mac_address(),
             )
@@ -241,6 +247,17 @@ class HanDeckTray(wx.adv.TaskBarIcon):
                 "HanDeck",
                 wx.ICON_ERROR,
             )
+
+    def _on_open_community(self, _event) -> None:
+        """打开指令社区：配好的卡片导出成一段 JSON 贴上去，别人的复制回来导入。"""
+        import webbrowser
+
+        url = store.get_community_url()
+        try:
+            webbrowser.open(url)
+        except Exception:
+            logger.exception("打开命令社区失败")
+            wx.MessageBox(f"打不开浏览器，社区地址：{url}", "HanDeck", wx.ICON_ERROR)
 
     def _on_toggle_autostart(self, event: wx.CommandEvent) -> None:
         enable = bool(event.IsChecked())

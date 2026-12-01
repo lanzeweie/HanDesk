@@ -200,7 +200,9 @@ class AppRuntime:
         if self.shutting_down.is_set():
             return
         ip = store.get_local_ipv4()
-        port = store.get_port()
+        # 用实际监听端口：--port 临时覆盖时，若按 id.json 里的端口广播，
+        # 手机会连到一个没人监听的端口。
+        port = self.effective_port
         try:
             self.mdns.ensure_ip(ip, port)
         except Exception:

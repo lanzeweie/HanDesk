@@ -11,7 +11,6 @@ PIN 流程让口令明文永不触网 —— 两端用 `PBKDF2-SHA256(pin, mac, 
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
 import logging
@@ -85,12 +84,6 @@ def qr_png_bytes(text: str) -> bytes:
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
-
-
-def qr_data_uri(text: str) -> str:
-    """调试/浏览器联调用的 data URI 形式。"""
-    encoded = base64.b64encode(qr_png_bytes(text)).decode("ascii")
-    return f"data:image/png;base64,{encoded}"
 
 
 def start(method: str, *, ip: str, port: int, name: str, mac: str) -> PairingSession:
