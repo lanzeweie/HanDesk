@@ -4,6 +4,9 @@
 （FastAPI WebSocket）、mDNS 与 watchdog。任何跨线程向 GUI 的通知都走
 `wx.CallAfter`，任何跨线程向网络推送都走 `ws_handler.push_event`。
 
+GUI 下的启动顺序：托盘第一个就绪（它是用户唯一有感知的入口），uvicorn / mDNS /
+watchdog 随后在 `handeck-startup` 线程里依次拉起，端口起不来时再回 GUI 线程提示。
+
 `--headless` 只用于无桌面环境的联调与 CI：跳过 wx，其余子系统照常启动，
 这样能用 WebSocket 客户端把协议跑通，而不需要真的弹出托盘图标。
 """
@@ -29,7 +32,7 @@ from discovery.mdns import MDNSService
 from editor.routes import router as editor_router
 from monitor import hw_monitor
 import ws_handler
-from auth import pairing  # noqa: F401 - 保证配对模块在启动时就绪
+from auth import pairing
 
 logger = logging.getLogger("handeck")
 
@@ -87,7 +90,7 @@ def _notify_already_running(silent: bool) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def setup_logging(*, with_console: bool, level: int = logging.INFO) -> str:
+def setup_logging(*, with_console: bool, level: int = logging.INFO) -> None:
     os.makedirs(store.DATA_DIR, exist_ok=True)
     log_path = os.path.join(store.DATA_DIR, LOG_FILE_NAME)
 
@@ -118,8 +121,6 @@ def setup_logging(*, with_console: bool, level: int = logging.INFO) -> str:
     # 这两个库在 5 秒轮询下会刷大量无害噪音（WMI 探测失败、COM 释放细节）
     logging.getLogger("screen_brightness_control").setLevel(logging.ERROR)
     logging.getLogger("comtypes").setLevel(logging.WARNING)
-
-    return log_path
 
 
 # --------------------------------------------------------------------------- #
@@ -191,9 +192,6 @@ class AppRuntime:
     @property
     def effective_port(self) -> int:
         return int(self.port or store.get_port())
-
-    def online_device_ids(self) -> list[str]:
-        return ws_handler.online_device_ids()
 
     def refresh_network(self) -> None:
         """IP 或设备名变化后重播 mDNS（在被调用线程里同步执行）。"""
@@ -293,6 +291,65 @@ def _start_server(port: int | None = None) -> bool:
             return False
         time.sleep(0.1)
     return False
+
+
+def _start_services(target_port: int) -> bool:
+    """启动网络与监听子系统：uvicorn → 配对回调 → mDNS → orderlist 监听。
+
+    GUI 下这段在后台线程里跑，托盘已经先就绪；返回 False 表示 WebSocket 端口没起来。
+    """
+    if not _start_server(target_port):
+        return False
+    # 用户可能在启动途中就点了退出：别再把 mDNS / watchdog 拉起来。
+    if _runtime.shutting_down.is_set():
+        return True
+
+    ws_handler.set_pairing_success_hook(
+        lambda device_id, device_name: wx_call_safely(_notify_pairing_success, device_id, device_name)
+    )
+
+    # mDNS 注册（失败不致命：仍可用 IP + PIN 手动配对）
+    ip = store.get_local_ipv4()
+    port = _runtime.effective_port
+    if not _runtime.mdns.start(ip, port):
+        logger.warning("mDNS 注册失败，手机将无法自动发现本机（可手动输入 IP）")
+
+    if _runtime.shutting_down.is_set():
+        return True
+
+    try:
+        observer = _build_orderlist_watcher()
+        observer.start()
+        _runtime.observer = observer
+    except Exception:
+        logger.exception("启动 orderlist.json 监听失败，热更新将不可用")
+
+    logger.info("服务已就绪：ws://%s:%s/ws", ip, port)
+    return True
+
+
+def _start_services_async(lock: SingleInstanceLock, target_port: int) -> None:
+    """托盘线程之外的启动线程：成功就静默，失败回 GUI 线程提示并退出。"""
+    if _start_services(target_port):
+        return
+    if _runtime.shutting_down.is_set():
+        return
+    logger.error("启动失败：WebSocket 端口 %s 被占用或被拦截", target_port)
+    wx_call_safely(_startup_failed, lock, target_port)
+
+
+def _startup_failed(lock: SingleInstanceLock, port: int) -> None:
+    """GUI 线程：端口起不来时弹一句，然后按正常退出流程收尾。"""
+    try:
+        ctypes.windll.user32.MessageBoxW(
+            0,
+            f"WebSocket 端口 {port} 启动失败，可能被其他程序占用。",
+            "HanDeck",
+            0x10,
+        )
+    except Exception:
+        logger.exception("提示启动失败时出错")
+    _perform_shutdown(lock, _gui_bridge.tray, _gui_bridge.app)
 
 
 # --------------------------------------------------------------------------- #
@@ -398,43 +455,21 @@ def main(argv: list[str] | None = None) -> int:
 
     store.init()
     setup_logging(
-        with_console=args.headless or not getattr(sys, "frozen", False),
+        with_console=args.headless or not store.FROZEN,
         level=logging.DEBUG if args.verbose else logging.INFO,
     )
     logger.info("HanDeck %s 启动（%s）", store.SERVER_VERSION, "headless" if args.headless else "GUI")
 
     _runtime.observer = None
     target_port = int(args.port or store.get_port())
-    if not _start_server(target_port):
-        logger.error("启动失败：WebSocket 端口 %s 被占用或被拦截", target_port)
-        if not args.headless:
-            ctypes.windll.user32.MessageBoxW(
-                0,
-                f"WebSocket 端口 {target_port} 启动失败，可能被其他程序占用。",
-                "HanDeck",
-                0x10,
-            )
-        lock.release()
-        return 1
-
-    ws_handler.set_pairing_success_hook(
-        lambda device_id, device_name: wx_call_safely(_notify_pairing_success, device_id, device_name)
-    )
-
-    # mDNS 注册（失败不致命：仍可用 IP + PIN 手动配对）
-    ip = store.get_local_ipv4()
-    port = _runtime.effective_port
-    if not _runtime.mdns.start(ip, port):
-        logger.warning("mDNS 注册失败，手机将无法自动发现本机（可手动输入 IP）")
-
-    try:
-        observer = _build_orderlist_watcher()
-        observer.start()
-        _runtime.observer = observer
-    except Exception:
-        logger.exception("启动 orderlist.json 监听失败，热更新将不可用")
 
     if args.headless:
+        if not _start_services(target_port):
+            logger.error("启动失败：WebSocket 端口 %s 被占用或被拦截", target_port)
+            lock.release()
+            return 1
+        ip = store.get_local_ipv4()
+        port = _runtime.effective_port
         logger.info("headless 模式：WebSocket 监听 ws://0.0.0.0:%s/ws", port)
         if args.pair:
             session = pairing.start(
@@ -460,21 +495,35 @@ def main(argv: list[str] | None = None) -> int:
         _perform_shutdown(lock)
         return 0
 
+    # GUI：托盘是用户唯一有感知的入口，先把它拉起来，其余服务丢后台线程。
     try:
         import wx
 
+        from gui import theme
         from gui.tray import HanDeckTray
     except Exception:
-        logger.exception("wxPython 初始化失败，退回 headless 模式")
-        _perform_shutdown(lock)
+        logger.exception("wxPython 初始化失败，无法创建托盘")
+        lock.release()
         return 1
 
+    # 托盘在 uvicorn 就绪前就要显示正确的端口与地址。
+    _runtime.port = target_port
+    ip = store.get_local_ipv4()
+
+    # 必须在 wx.App() 之前：让 125% / 150% 缩放下的字体不发虚。
+    theme.enable_dpi_awareness()
     wx_app = wx.App(False)
     tray = HanDeckTray(_runtime, on_exit=lambda: _perform_shutdown(lock, tray, wx_app))
     _gui_bridge.tray = tray
     _gui_bridge.app = wx_app
 
-    logger.info("托盘已就绪：%s（ws://%s:%s/ws）", store.get_server_name(), ip, port)
+    logger.info("托盘已就绪：%s（ws://%s:%s/ws）", store.get_server_name(), ip, target_port)
+    threading.Thread(
+        target=_start_services_async,
+        args=(lock, target_port),
+        name="handeck-startup",
+        daemon=True,
+    ).start()
     wx_app.MainLoop()
 
     # MainLoop 退出后补齐可能的残留清理

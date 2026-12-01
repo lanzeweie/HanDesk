@@ -1,22 +1,26 @@
 """系统托盘（wx.adv.TaskBarIcon）。
 
-托盘是本进程唯一常驻的可见入口：显示设备名 / 服务地址 / 在线设备数，
+托盘是本进程唯一常驻的可见入口：显示设备名 / 服务地址 / 版本号，
 提供配对、编辑器、开机自启动、退出。图标用内置的 `server/assets/handeck.ico`，
 文件缺失时才退回在内存里手绘。
 """
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
+import sys
 import threading
 from typing import TYPE_CHECKING, Callable
 
 import wx
 import wx.adv
 
+import version_check
 from auth import pairing
 from config import store
+from gui import dialogs
 from gui.icons import app_icon
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -30,10 +34,34 @@ _ID_EDITOR = wx.NewIdRef()
 _ID_COMMUNITY = wx.NewIdRef()
 _ID_AUTOSTART = wx.NewIdRef()
 _ID_DATA_DIR = wx.NewIdRef()
+_ID_VERSION = wx.NewIdRef()
+_ID_ABOUT = wx.NewIdRef()
 _ID_EXIT = wx.NewIdRef()
 
 _ICON_COLOR = wx.Colour(13, 132, 255)
 _ICON_TEXT = wx.Colour(255, 255, 255)
+
+# 启动后 5 秒查一次版本（别抢启动带宽）；有新版本就发一条 Windows 通知。
+_UPDATE_FIRST_DELAY = 5.0
+_UPDATE_BALLOON_MSEC = 10000
+_UPDATE_NOTES_LIMIT = 180
+
+
+def _release_summary(notes: str | None) -> str:
+    """更新说明压成一行通知文本：去 markdown 记号、空行丢掉、太长截断。"""
+    lines = []
+    for line in str(notes or "").splitlines():
+        line = line.strip().lstrip("#").strip()
+        for prefix in ("- ", "* ", "+ "):
+            if line.startswith(prefix):
+                line = line[len(prefix) :].strip()
+                break
+        if line:
+            lines.append(line)
+    text = " · ".join(lines)
+    if not text:
+        return "有新版本可用，点开查看更新说明。"
+    return text if len(text) <= _UPDATE_NOTES_LIMIT else text[: _UPDATE_NOTES_LIMIT].rstrip() + "…"
 
 
 def make_tray_icon(size: int = 32) -> wx.Icon:
@@ -71,6 +99,23 @@ def _draw_fallback_icon(size: int = 32) -> wx.Icon:
     return icon
 
 
+def _activate_window(window: wx.Window) -> None:
+    """把窗口带到前台。
+
+    `Raise()` 只改 z-order、不激活窗口，Windows 会继续把它压在其他前台窗口后面。
+    用户右键托盘时进程刚拿到用户输入，这时请求前台是允许的。
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        user32.SetForegroundWindow.restype = ctypes.c_bool
+        user32.SetForegroundWindow(ctypes.c_void_p(window.GetHandle()))
+    except Exception:
+        logger.debug("激活窗口失败", exc_info=True)
+
+
 class HanDeckTray(wx.adv.TaskBarIcon):
     """托盘图标 + 右键菜单。所有耗时/阻塞回调都丢到后台线程。"""
 
@@ -78,28 +123,41 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         super().__init__()
         self.runtime = runtime
         self._on_exit = on_exit
-        self._pair_window: wx.Window | None = None
+        self._pair_window: wx.Frame | None = None
+        self._update_window: wx.Frame | None = None
+        self._about_dialog: wx.Dialog | None = None
+        # 后台线程写、GUI 线程读：只做整体替换，不原地改字段。
+        self._latest_release: dict | None = None
+        self._checking_update = False
+        self._update_stop = threading.Event()
+        # 通知点下去该干什么：目前只有「更新」一种会响应点击。
+        self._balloon_action: str | None = None
         self._last_ip = store.get_local_ipv4()
         self._last_signature: tuple | None = None
 
         self.SetIcon(make_tray_icon(), self._tooltip_text())
-        self.Bind(wx.adv.EVT_TASKBAR_LEFT_DCLICK, self._on_open_editor)
+        self.Bind(wx.adv.EVT_TASKBAR_BALLOON_CLICK, self._on_balloon_click)
+        # 右键按下就先把窗口提上来：模态窗口会把托盘菜单拦住，
+        # 但按下消息仍然到得了这里，用户至少能看到窗口。
+        self.Bind(wx.adv.EVT_TASKBAR_RIGHT_DOWN, self._on_tray_right_down)
 
-        # 5 秒巡检：IP 变化或设备上下线都要刷新 tooltip 与菜单。
+        # 5 秒巡检：IP 变化或设备名变化都要刷新 tooltip 与菜单。
         self._timer = wx.Timer(self)
         self.Bind(wx.EVT_TIMER, self._on_tick, self._timer)
         self._timer.Start(5000)
+
+        threading.Thread(
+            target=self._startup_update_check, name="handeck-update-check", daemon=True
+        ).start()
 
     # ------------------------------------------------------------------ #
     # 托盘基础
     # ------------------------------------------------------------------ #
 
     def _tooltip_text(self) -> str:
-        online = len(self.runtime.online_device_ids())
         return (
             f"HanDeck · {store.get_server_name()}\n"
-            f"服务地址：{self._last_ip}:{self.runtime.effective_port}\n"
-            f"在线设备：{online} 台"
+            f"服务地址：{self._last_ip}:{self.runtime.effective_port}"
         )
 
     def _on_tick(self, _event: wx.TimerEvent) -> None:
@@ -114,9 +172,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             signature = (
                 current_ip,
                 self.runtime.effective_port,
-                len(self.runtime.online_device_ids()),
                 store.get_server_name(),
-                store.is_autostart_enabled(),
             )
             if signature != self._last_signature:
                 self._last_signature = signature
@@ -129,9 +185,10 @@ class HanDeckTray(wx.adv.TaskBarIcon):
     # ------------------------------------------------------------------ #
 
     def CreatePopupMenu(self) -> wx.Menu:
+        # 窗口提置由 EVT_TASKBAR_RIGHT_DOWN 统一做：Windows 上托盘菜单在右键
+        # 抬起时才弹，按下时先提窗口更早一步；在这里再提一次是重复副作用。
         menu = wx.Menu()
 
-        online = self.runtime.online_device_ids()
         header = wx.MenuItem(menu, wx.ID_ANY, f"{store.get_server_name()}")
         header.Enable(False)
         menu.Append(header)
@@ -142,16 +199,20 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         address.Enable(False)
         menu.Append(address)
 
-        online_item = wx.MenuItem(menu, wx.ID_ANY, f"在线设备：{len(online)} 台")
-        online_item.Enable(False)
-        menu.Append(online_item)
+        # 版本号：启动时已经查过，点一下就开更新窗口；没查到时才现查一次。
+        item_version = menu.Append(_ID_VERSION, self._version_label())
+        self.Bind(wx.EVT_MENU, self._on_version_click, item_version)
 
         menu.AppendSeparator()
 
         item_pair_qr = menu.Append(_ID_PAIR_QR, "配对新手机（扫码）")
         item_pair_pin = menu.Append(_ID_PAIR_PIN, "配对新手机（6 位口令）")
-        self.Bind(wx.EVT_MENU, lambda e: self._on_pair("qr"), item_pair_qr)
-        self.Bind(wx.EVT_MENU, lambda e: self._on_pair("pin"), item_pair_pin)
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_pair("qr"), item_pair_qr)
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_pair("pin"), item_pair_pin)
+
+        item_autostart = menu.AppendCheckItem(_ID_AUTOSTART, "开机自启动")
+        item_autostart.Check(store.is_autostart_enabled())
+        self.Bind(wx.EVT_MENU, self._on_toggle_autostart, item_autostart)
 
         menu.AppendSeparator()
 
@@ -161,19 +222,152 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         item_community = menu.Append(_ID_COMMUNITY, "打开命令社区")
         self.Bind(wx.EVT_MENU, self._on_open_community, item_community)
 
-        item_autostart = menu.AppendCheckItem(_ID_AUTOSTART, "开机自启动")
-        item_autostart.Check(store.is_autostart_enabled())
-        self.Bind(wx.EVT_MENU, self._on_toggle_autostart, item_autostart)
-
         item_dir = menu.Append(_ID_DATA_DIR, "打开数据目录")
         self.Bind(wx.EVT_MENU, self._on_open_data_dir, item_dir)
 
         menu.AppendSeparator()
 
+        item_about = menu.Append(_ID_ABOUT, "关于")
+        self.Bind(wx.EVT_MENU, self._on_about, item_about)
+
         item_exit = menu.Append(_ID_EXIT, "退出 HanDeck")
-        self.Bind(wx.EVT_MENU, lambda e: self._on_exit(), item_exit)
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_exit(), item_exit)
 
         return menu
+
+    def _on_tray_right_down(self, event: wx.adv.TaskBarIconEvent) -> None:
+        self._surface_windows()
+        event.Skip()
+
+    def _surface_windows(self) -> None:
+        """把已经打开、可能被挡住的窗口提到最前。
+
+        只做置顶和聚焦，不改窗口的模态、也不解除任何操作限制：
+        模态对话框仍然只有它自己能响应，配对窗口的倒计时与关闭回调照常。
+
+        「关于」是模态窗口，但它跑的是嵌套事件循环，托盘图标不受 `wx.Dialog`
+        模态禁用约束，右键托盘时它仍然收得到右键消息 —— 所以它也在提置列表里。
+        """
+        for window in (self._pair_window, self._update_window, self._about_dialog):
+            if window is None:
+                continue
+            try:
+                if not window.IsShown():
+                    continue
+                if window.IsIconized():
+                    window.Iconize(False)
+                window.Raise()
+                window.SetFocus()
+                _activate_window(window)
+            except Exception:
+                logger.debug("提置窗口失败", exc_info=True)
+
+    # ------------------------------------------------------------------ #
+    # 版本更新
+    # ------------------------------------------------------------------ #
+
+    def _update_available(self) -> bool:
+        latest = self._latest_release
+        if not latest:
+            return False
+        return version_check.is_newer(str(latest.get("version") or ""), store.SERVER_VERSION)
+
+    def _version_label(self) -> str:
+        return f"当前版本 v{store.SERVER_VERSION}"
+
+    def _startup_update_check(self) -> None:
+        """启动后查一次；有新版本就发系统通知，点通知才开更新窗口。"""
+        if self._update_stop.wait(_UPDATE_FIRST_DELAY):
+            return
+        # 这 5 秒里用户可能已经点过版本号，别再查第二遍。
+        if self._latest_release is not None:
+            return
+        self._check_update(notify=True)
+
+    def _on_version_click(self, _event=None) -> None:
+        """版本号入口：优先用启动那次的结果，只有没查到时才现查一次。"""
+        if self._latest_release is not None:
+            if self._update_available():
+                self._on_open_update()
+            else:
+                dialogs.show_info(f"当前已是最新版本 v{store.SERVER_VERSION}。")
+            return
+        self._check_update(notify=False)
+
+    def _check_update(self, *, notify: bool) -> None:
+        """查一次 GitHub release。网络要几秒，丢后台线程，结果回 GUI 线程。"""
+        if self._checking_update:
+            return
+        self._checking_update = True
+        threading.Thread(
+            target=self._check_update_worker,
+            args=(notify,),
+            name="handeck-update-check",
+            daemon=True,
+        ).start()
+
+    def _check_update_worker(self, notify: bool) -> None:
+        latest = version_check.fetch_latest()
+        wx.CallAfter(self._on_update_result, latest, notify)
+
+    def _on_update_result(self, latest: dict | None, notify: bool) -> None:
+        self._checking_update = False
+        if latest is None:
+            logger.info("检查更新失败，按无更新处理")
+            if not notify:
+                dialogs.show_warning("检查更新失败，请检查网络后再试。")
+            return
+        self._latest_release = latest
+        if not self._update_available():
+            if not notify:
+                dialogs.show_info(f"当前已是最新版本 v{store.SERVER_VERSION}。")
+            return
+        logger.info("发现有新版本 v%s（当前 v%s）", latest.get("version"), store.SERVER_VERSION)
+        if notify:
+            self._notify_update(latest)
+        else:
+            self._on_open_update()
+
+    def _notify_update(self, latest: dict) -> None:
+        """Windows 原生通知：标题带版本号，正文是更新内容，点一下开更新窗口。"""
+        version = str(latest.get("version") or "")
+        self._balloon(
+            f"HanDesk更新 v{version}",
+            _release_summary(latest.get("notes")),
+            msec=_UPDATE_BALLOON_MSEC,
+            action="update",
+        )
+
+    def _on_balloon_click(self, _event) -> None:
+        action = self._balloon_action
+        self._balloon_action = None
+        if action == "update":
+            self._on_open_update()
+
+    def _on_open_update(self, _event=None) -> None:
+        """有更新：用 wx 窗口展示更新说明，两个链接交给浏览器打开。"""
+        latest = self._latest_release
+        if not latest or not self._update_available():
+            return
+        if self._update_window is not None:
+            try:
+                self._update_window.Raise()
+                self._update_window.SetFocus()
+                return
+            except Exception:
+                self._update_window = None
+
+        from gui.update_window import UpdateWindow
+
+        self._update_window = UpdateWindow(
+            wx.GetApp().GetTopWindow(), store.SERVER_VERSION, latest
+        )
+        self._update_window.Bind(wx.EVT_CLOSE, self._on_update_window_closed)
+        self._update_window.Show()
+
+    def _on_update_window_closed(self, event: wx.CloseEvent) -> None:
+        event.Skip()
+        self._update_window = None
 
     # ------------------------------------------------------------------ #
     # 菜单回调
@@ -193,7 +387,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             )
         except Exception:
             logger.exception("开启配对会话失败")
-            wx.MessageBox("无法生成配对信息，请查看日志。", "HanDeck", wx.ICON_ERROR)
+            dialogs.show_error("无法生成配对信息，请查看日志。")
             return
 
         if self._pair_window is not None:
@@ -212,8 +406,11 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         self._pair_window = None
         pairing.invalidate()
 
-    def notify_pairing(self, device_id: str, device_name: str) -> None:
-        """配对成功（由 ws_handler 通过 wx.CallAfter 调度到 GUI 线程）。"""
+    def notify_pairing(self, _device_id: str, device_name: str) -> None:
+        """配对成功（由 ws_handler 通过 wx.CallAfter 调度到 GUI 线程）。
+
+        `_device_id` 是配对回调契约的一部分（hook 固定传两个参数），这里用不到。
+        """
         if self._pair_window is not None:
             try:
                 self._pair_window.Close(True)
@@ -223,15 +420,29 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         self._balloon("HanDeck 配对成功", f"已与「{device_name}」完成配对")
         self._on_tick(None)  # type: ignore[arg-type]
 
-    def _balloon(self, title: str, text: str, warning: bool = False) -> None:
-        """任务栏气泡。
+    def _balloon(
+        self,
+        title: str,
+        text: str,
+        *,
+        msec: int = 4000,
+        warning: bool = False,
+        action: str | None = None,
+    ) -> None:
+        """任务栏气泡（Windows 上就是系统通知，同时进通知中心）。
 
         `ShowBalloon(title, text, msec, flags)` —— 第三个位置参数是毫秒不是图标，
         flags 用 `wx.ICON_INFORMATION` / `wx.ICON_WARNING`（`wx.adv` 下没有 ICON_*）。
+        `action` 记下点击后要做什么，由 `_on_balloon_click` 消费。
+
+        只有带 action 的气泡才写 `_balloon_action`：普通提示气泡不该把待点击的
+        更新动作清掉，否则点更新通知会没反应。
         """
         flags = wx.ICON_WARNING if warning else wx.ICON_INFORMATION
+        if action is not None:
+            self._balloon_action = action
         try:
-            self.ShowBalloon(title, text, 4000, flags)
+            self.ShowBalloon(title, text, msec, flags)
         except Exception:
             logger.exception("任务栏气泡通知失败")
 
@@ -252,11 +463,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             webbrowser.open(f"http://127.0.0.1:{port}/editor")
         except Exception:
             logger.exception("打开编辑器失败")
-            wx.MessageBox(
-                f"打不开浏览器，请手动访问 http://127.0.0.1:{port}/editor",
-                "HanDeck",
-                wx.ICON_ERROR,
-            )
+            dialogs.show_error(f"打不开浏览器，请手动访问 http://127.0.0.1:{port}/editor")
 
     def _on_open_community(self, _event) -> None:
         """打开指令社区：配好的卡片导出成一段 JSON 贴上去，别人的复制回来导入。"""
@@ -267,14 +474,14 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             webbrowser.open(url)
         except Exception:
             logger.exception("打开命令社区失败")
-            wx.MessageBox(f"打不开浏览器，社区地址：{url}", "HanDeck", wx.ICON_ERROR)
+            dialogs.show_error(f"打不开浏览器，社区地址：{url}")
 
     def _on_toggle_autostart(self, event: wx.CommandEvent) -> None:
         enable = bool(event.IsChecked())
         if store.set_autostart(enable):
             self._balloon("HanDeck", "已开启开机自启动" if enable else "已关闭开机自启动")
         else:
-            wx.MessageBox("写入注册表失败，可能被安全软件拦截。", "HanDeck", wx.ICON_ERROR)
+            dialogs.show_error("写入注册表失败，可能被安全软件拦截。")
         self._on_tick(None)  # type: ignore[arg-type]
 
     def _on_open_data_dir(self, _event) -> None:
@@ -282,13 +489,50 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             os.startfile(store.DATA_DIR)  # noqa: S606 - 打开资源管理器
         except OSError:
             logger.exception("打开数据目录失败")
-            wx.MessageBox(f"数据目录：{store.DATA_DIR}", "HanDeck", wx.ICON_INFORMATION)
+            dialogs.show_info(f"数据目录：{store.DATA_DIR}")
+
+    def _on_about(self, _event) -> None:
+        """关于窗口：版本、版权、联系邮箱和两个可点击徽章。"""
+        from gui.about_window import AboutDialog
+
+        if self._about_dialog is not None:
+            try:
+                self._about_dialog.Raise()
+                self._about_dialog.SetFocus()
+                return
+            except Exception:
+                self._about_dialog = None
+
+        dialog = AboutDialog(
+            wx.GetApp().GetTopWindow(),
+            store.SERVER_VERSION,
+            store_url=version_check.STORE_URL,
+        )
+        self._about_dialog = dialog
+        try:
+            dialog.ShowModal()
+        finally:
+            self._about_dialog = None
+            dialog.Destroy()
 
     # ------------------------------------------------------------------ #
     # 生命周期
     # ------------------------------------------------------------------ #
 
     def shutdown(self) -> None:
+        self._update_stop.set()
+        if self._about_dialog is not None:
+            try:
+                self._about_dialog.EndModal(wx.ID_CANCEL)
+            except Exception:
+                pass
+            self._about_dialog = None
+        if self._update_window is not None:
+            try:
+                self._update_window.Close(True)
+            except Exception:
+                pass
+            self._update_window = None
         try:
             self._timer.Stop()
         except Exception:
