@@ -1074,7 +1074,11 @@
     function bindCommunity() {
         $('btn-import').addEventListener('click', openImport);
         $('btn-export').addEventListener('click', exportItem);
-        $('btn-community').addEventListener('click', openCommunity);
+        // 顶栏和导入弹窗各有一个入口，行为一样：都是开浏览器到社区表格。
+        ['btn-community', 'btn-community-top'].forEach((id) => {
+            const button = $(id);
+            if (button) button.addEventListener('click', openCommunity);
+        });
         $('btn-paste').addEventListener('click', pasteClipboard);
         $('btn-import-do').addEventListener('click', runImport);
         $('btn-close-import').addEventListener('click', closeImport);
@@ -1422,6 +1426,7 @@
         $('btn-import-icon').innerHTML = icon('download');
         $('btn-export-icon').innerHTML = icon('upload');
         $('btn-community-icon').innerHTML = icon('globe');
+        $('btn-community-top-icon').innerHTML = icon('globe');
         $('btn-paste-icon').innerHTML = icon('clipboard');
         $('btn-close-import').innerHTML = icon('x');
         $('btn-devices-icon').innerHTML = icon('shield-check');
