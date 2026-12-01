@@ -20,7 +20,6 @@ import importlib
 import inspect
 import json
 import logging
-import subprocess
 import time
 from dataclasses import dataclass, field
 
@@ -50,14 +49,20 @@ CODE_SERVER_CLOSING = 4002
 
 AUTH_TIMEOUT_SECONDS = 10
 
-# 「等待完成」的上限，卡片文案承诺的就是这个数。无回执的卡片走的也是这条线，
-# 和勾了回执那条线同一条——跑个脚本、装个包几分钟很正常，20 秒只会把正常执行
-# 判成失败，用户看到的不是「还在跑」而是「失败了」。
+# 卡片执行的两条线：连续多久没有输出算卡住，以及一条总时长兜底。
+#
+# 空闲判定优先：跑个脚本、装个包静默几十秒是正常的，按总时长一刀切会把正常执行
+# 判成失败（用户看到的是「失败了」，而不是「还在跑」）；反过来，卡在等输入的
+# 命令永远不会自己退出，所以总时长那条线也必须在。
+#
+# 卡片这里给 60 秒，比编辑器测试的 15 秒宽：编辑器是你在盯着屏幕看输出，15 秒
+# 没动静就是真卡住；卡片是点一下就走，用户此刻可能正躺着等它跑完。
+IDLE_TIMEOUT_SECONDS = 60
 WAIT_TIMEOUT_SECONDS = 300
+# 盯退出时每次等多久再看一眼输出时间，取 1 秒：判空闲最多晚 1 秒，代价可以忽略。
+EXIT_POLL_SECONDS = 1.0
 
-# 开了「显示回执」的动作要等人看完才有意义，所以和上面的等待模式对齐；
 # 启动即走的进程在后台自己跑，兜底时间给得更长。
-RECEIPT_TIMEOUT_SECONDS = 300
 RECEIPT_BACKGROUND_SECONDS = 1800
 # 输出先攒一小会儿再推，避免 `ping -t` 这类命令把 WebSocket 刷满。
 OUTPUT_FLUSH_SECONDS = 0.12
@@ -255,20 +260,6 @@ def _should_detach(item: dict, rendered: str) -> bool:
     return bool(exe and process.is_gui_subsystem(exe))
 
 
-def _spawn_and_wait(
-    command: str,
-    shell_kind: str = "cmd",
-    hidden: bool = True,
-    timeout: float = WAIT_TIMEOUT_SECONDS,
-) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        process.wrap_command(command, shell_kind),
-        capture_output=True,
-        timeout=timeout,
-        creationflags=process.hidden_flags(hidden),
-    )
-
-
 # --------------------------------------------------------------------------- #
 # 回执：把命令的输出读出来、推给手机、留在内存
 # --------------------------------------------------------------------------- #
@@ -344,24 +335,46 @@ async def _pump_stream(stream, run: receipts.Run, conn: Connection, live: bool, 
 _RUNNING: dict[str, tuple[receipts.Run, object, "Connection"]] = {}
 
 
+async def _wait_for_exit(proc, run: receipts.Run, timeout: float) -> str:
+    """盯到进程退出，返回结束原因：`ok` / `idle`（长时间没输出）/ `max`（总时长到顶）。
+
+    分片等不是为了轮询进程状态，是为了在「它还活着」的期间反复看一眼最后一块输出
+    是什么时候来的。`proc.wait()` 被取消是安全的，可以一路等下去。
+    """
+    started = time.monotonic()
+    while True:
+        left = timeout - (time.monotonic() - started)
+        if left <= 0:
+            return "max"
+        try:
+            await asyncio.wait_for(proc.wait(), min(left, EXIT_POLL_SECONDS))
+            return "ok"
+        except asyncio.TimeoutError:
+            pass
+        # 输出时间是 receipts.feed 在喂数据时刷的，这里只读，不碰锁。
+        if time.monotonic() - run.last_output_at >= IDLE_TIMEOUT_SECONDS:
+            return "idle"
+
+
 async def _supervise_run(run: receipts.Run, proc, conn: Connection, *, live: bool,
-                         timeout: float | None) -> receipts.Run:
-    """盯到进程结束：收尾输出、算出退出码、把最终回执推给手机。"""
+                         timeout: float | None, emit: bool = True) -> receipts.Run:
+    """盯到进程结束：收尾输出、算出退出码、把最终回执推给手机。
+
+    `emit=False` 是没勾回执的卡片：不推任何帧，结果留在 run 里交给调用方判断。
+    """
     pumps = [
         asyncio.create_task(_pump_stream(proc.stdout, run, conn, live, "stdout")),
         asyncio.create_task(_pump_stream(proc.stderr, run, conn, live, "stderr")),
     ]
-    status = "ok"
-    try:
-        await asyncio.wait_for(proc.wait(), timeout)
-    except asyncio.TimeoutError:
-        status = "timeout"
+    reason = await _wait_for_exit(proc, run, timeout if timeout is not None else WAIT_TIMEOUT_SECONDS)
+    if reason != "ok":
+        run.stopped = reason
         await _kill_tree(proc)
         try:
             await asyncio.wait_for(proc.wait(), 5)
         except asyncio.TimeoutError:
             pass
-    finally:
+    try:
         # 进程没了，管道可能还有孙进程写的尾巴；给一小段时间收干净再说结束。
         try:
             await asyncio.wait_for(asyncio.gather(*pumps, return_exceptions=True), 2)
@@ -369,56 +382,69 @@ async def _supervise_run(run: receipts.Run, proc, conn: Connection, *, live: boo
             for pump in pumps:
                 pump.cancel()
             await asyncio.gather(*pumps, return_exceptions=True)
+    finally:
+        if run.cancelled:
+            status = "cancelled"
+        elif reason == "ok":
+            status = "ok"
+        else:
+            status = "timeout"
+        receipts.finish(run, status, proc.returncode)
+        _RUNNING.pop(run.run_id, None)
 
-    receipts.finish(run, "cancelled" if run.cancelled else status, proc.returncode)
-    _RUNNING.pop(run.run_id, None)
     logger.info(
-        "动作 %s 执行结束：%s（退出码 %s，%s 毫秒）",
+        "动作 %s 执行结束：%s%s（退出码 %s，%s 毫秒）",
         run.action_id,
         run.status,
+        f"/{reason}" if reason != "ok" else "",
         run.exit_code,
         run.duration_ms,
     )
-    await conn.send(_frame("ACTION_RECEIPT", run.to_payload()))
+    if emit:
+        await conn.send(_frame("ACTION_RECEIPT", run.to_payload()))
     return run
 
 
 async def _start_run(item: dict, command: str, shell_kind: str, hidden: bool, conn: Connection, *,
-                     wait: bool, timeout: float | None) -> receipts.Run:
+                     wait: bool, timeout: float | None, emit: bool = True) -> receipts.Run:
     """建一次执行记录并开跑。wait=False 时立刻返回，进程在后台跑完自己推回执。"""
     run = receipts.begin(
         str(item.get("action_id") or ""),
         str(item.get("title") or ""),
         conn.device_name or "",
     )
-    await conn.send(
-        _frame(
-            "ACTION_START",
-            {
-                "action_id": run.action_id,
-                "run_id": run.run_id,
-                "title": run.title,
-                "started_at": run.started_at,
-                "live": wait,
-                # 这一帧只是「已开跑」，结论还在后面那帧 ACTION_RECEIPT 上。
-                "receipt_pending": True,
-            },
+    if emit:
+        await conn.send(
+            _frame(
+                "ACTION_START",
+                {
+                    "action_id": run.action_id,
+                    "run_id": run.run_id,
+                    "title": run.title,
+                    "started_at": run.started_at,
+                    "live": wait,
+                    # 这一帧只是「已开跑」，结论还在后面那帧 ACTION_RECEIPT 上。
+                    "receipt_pending": True,
+                },
+            )
         )
-    )
     try:
         proc = await _spawn_streaming(command, shell_kind, hidden)
     except OSError as exc:
         # 程序找不到也是回执的一种：手机要能看见「它没能启动」，而不是一片空白。
         run.stderr = str(exc)
         receipts.finish(run, "failed", None)
-        await conn.send(_frame("ACTION_RECEIPT", run.to_payload()))
+        if emit:
+            await conn.send(_frame("ACTION_RECEIPT", run.to_payload()))
         raise _ActionFailure(
             "exec_failed", f"命令无法启动：{exc}", code=CODE_ACTION_EXEC_FAILED
         ) from exc
 
     # 先登记再等：这期间手机按下「强制结束」要能按 run_id 找到它。
     _RUNNING[run.run_id] = (run, proc, conn)
-    task = asyncio.create_task(_supervise_run(run, proc, conn, live=wait, timeout=timeout))
+    task = asyncio.create_task(
+        _supervise_run(run, proc, conn, live=wait if emit else False, timeout=timeout, emit=emit)
+    )
     if wait:
         return await task
 
@@ -440,6 +466,17 @@ def _last_line(text: str) -> str:
         if stripped:
             return stripped[:200]
     return ""
+
+
+def _timeout_message(run: receipts.Run) -> str:
+    """超时也分两种：没动静被停掉，和跑满总时长被停掉。
+
+    这两种在用户那里的含义完全不同——前者多半是命令在等一个不会来的输入，
+    后者是真的慢。只说「超时」，用户没法判断该改命令还是该等久一点。
+    """
+    if run.stopped == "idle":
+        return f"{IDLE_TIMEOUT_SECONDS} 秒没有任何输出，已经停掉"
+    return f"跑满 {WAIT_TIMEOUT_SECONDS} 秒还没结束，已经停掉"
 
 
 def _coerce_value(item: dict, raw_value):
@@ -554,7 +591,7 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
                 hidden,
                 conn,
                 wait=not detached,
-                timeout=RECEIPT_BACKGROUND_SECONDS if detached else RECEIPT_TIMEOUT_SECONDS,
+                timeout=RECEIPT_BACKGROUND_SECONDS if detached else WAIT_TIMEOUT_SECONDS,
             )
             extra["run_id"] = run.run_id
             if detached:
@@ -568,9 +605,7 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
                     extra["cancelled"] = True
                 elif run.status == "timeout":
                     raise _ActionFailure(
-                        "exec_timeout",
-                        f"跑满 {RECEIPT_TIMEOUT_SECONDS} 秒还没结束，已经停掉",
-                        code=CODE_ACTION_EXEC_FAILED,
+                        "exec_timeout", _timeout_message(run), code=CODE_ACTION_EXEC_FAILED
                     )
                 elif run.exit_code not in (0, None):
                     detail = _last_line(run.stderr)
@@ -581,29 +616,37 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
                     )
         else:
             await _send_ack(conn, item)
-            try:
-                if detached:
+            if detached:
+                try:
                     await asyncio.to_thread(process.launch_detached, rendered, shell_kind, hidden)
-                    completed = None
-                else:
-                    completed = await asyncio.to_thread(_spawn_and_wait, rendered, shell_kind, hidden)
-            except subprocess.TimeoutExpired as exc:
-                raise _ActionFailure(
-                    "exec_timeout",
-                    f"跑满 {WAIT_TIMEOUT_SECONDS} 秒还没结束，已经停掉",
-                    code=CODE_ACTION_EXEC_FAILED,
-                ) from exc
-            except OSError as exc:
-                raise _ActionFailure(
-                    "exec_failed", f"命令无法启动：{exc}", code=CODE_ACTION_EXEC_FAILED
-                ) from exc
-            if completed is not None and completed.returncode != 0:
-                detail = (completed.stderr or b"").decode(errors="ignore").strip()
-                raise _ActionFailure(
-                    "exec_failed",
-                    f"命令返回码 {completed.returncode}{('：' + detail) if detail else ''}",
-                    code=CODE_ACTION_EXEC_FAILED,
+                except OSError as exc:
+                    raise _ActionFailure(
+                        "exec_failed", f"命令无法启动：{exc}", code=CODE_ACTION_EXEC_FAILED
+                    ) from exc
+            else:
+                # 没勾回执的卡片也走流式执行：只有看得见输出，才谈得上「多久没动静」。
+                # 走 subprocess.run 那条路只能按总时长一刀切，和勾了回执的判定对不上。
+                run = await _start_run(
+                    item,
+                    rendered,
+                    shell_kind,
+                    hidden,
+                    conn,
+                    wait=True,
+                    timeout=WAIT_TIMEOUT_SECONDS,
+                    emit=False,
                 )
+                if run.status == "timeout":
+                    raise _ActionFailure(
+                        "exec_timeout", _timeout_message(run), code=CODE_ACTION_EXEC_FAILED
+                    )
+                if run.exit_code not in (0, None):
+                    detail = _last_line(run.stderr)
+                    raise _ActionFailure(
+                        "exec_failed",
+                        f"命令返回码 {run.exit_code}{('：' + detail) if detail else ''}",
+                        code=CODE_ACTION_EXEC_FAILED,
+                    )
     else:
         raise _ActionFailure(
             "no_backend", "该动作没有配置执行源", code=CODE_ACTION_EXEC_FAILED
@@ -1057,7 +1100,7 @@ async def _receive_loop(conn: Connection) -> None:
             await manager._close_quietly(conn)
             return
 
-        # 开了回执的动作会在处理里一直等到进程退出（最长 RECEIPT_TIMEOUT_SECONDS）。
+        # 开了回执的动作会在处理里一直等到进程退出（空闲判定 + 总时长兜底）。
         # 收帧循环是单线程顺序的，就地 await 会把同一条连接上的「强制结束」和
         # 后续所有帧一起堵在进程后面——按了结束却什么也没发生就是这么来的。
         # 只有 ACTION_EXEC 放后台跑，其余帧仍然顺序处理。
