@@ -12,6 +12,7 @@ import logging
 import wx
 
 from auth.pairing import PairingSession
+from gui.icons import app_icon
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,9 @@ class PairingWindow(wx.Frame):
         )
         self.session = session
         self.SetMinSize((340, 320))
+        icon = app_icon()
+        if icon is not None:
+            self.SetIcon(icon)
         self.SetFont(wx.Font(wx.FontInfo(10).Family(wx.FONTFAMILY_SWISS)))
 
         panel = wx.Panel(self)

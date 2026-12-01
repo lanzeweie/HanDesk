@@ -1418,7 +1418,6 @@
     }
 
     function paintStatic() {
-        $('brand-mark').innerHTML = icon('layout-grid');
         $('name-pencil').innerHTML = icon('pencil');
         $('btn-save-icon').innerHTML = icon('check');
         $('btn-add-icon').innerHTML = icon('plus');

@@ -88,6 +88,8 @@ async def editor_asset(name: str, request: Request) -> FileResponse:
         ".js": "application/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8",
         ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".ico": "image/x-icon",
     }.get(path.suffix, "application/octet-stream")
     return FileResponse(path, media_type=media)
 

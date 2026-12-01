@@ -98,12 +98,17 @@ textarea::placeholder {
     width: 42px;
     height: 42px;
     border-radius: 14px;
-    background: rgba(13, 132, 255, 0.1);
-    color: var(--blue);
+    overflow: hidden;
     display: grid;
     place-items: center;
     flex: none;
-    font-size: 21px;
+}
+
+.brand-mark img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
 }
 
 .brand-text {

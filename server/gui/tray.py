@@ -1,7 +1,8 @@
 """系统托盘（wx.adv.TaskBarIcon）。
 
 托盘是本进程唯一常驻的可见入口：显示设备名 / 服务地址 / 在线设备数，
-提供配对、编辑器、开机自启动、退出。图标在内存里画出来，不依赖外部资源文件。
+提供配对、编辑器、开机自启动、退出。图标用内置的 `server/assets/handeck.ico`，
+文件缺失时才退回在内存里手绘。
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import wx.adv
 
 from auth import pairing
 from config import store
+from gui.icons import app_icon
 
 if TYPE_CHECKING:  # pragma: no cover
     from main import AppRuntime
@@ -35,6 +37,14 @@ _ICON_TEXT = wx.Colour(255, 255, 255)
 
 
 def make_tray_icon(size: int = 32) -> wx.Icon:
+    """托盘图标：内置真实图标，取不到才手绘一个圆角蓝底白 H。"""
+    icon = app_icon()
+    if icon is not None:
+        return icon
+    return _draw_fallback_icon(size)
+
+
+def _draw_fallback_icon(size: int = 32) -> wx.Icon:
     """在内存里画一个圆角蓝底白 H 图标。"""
     bitmap = wx.Bitmap(size, size, 32)
     dc = wx.MemoryDC(bitmap)

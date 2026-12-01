@@ -7,9 +7,14 @@
 
 产物：dist/HanDeckServer.exe（单文件、无控制台窗口）。
 运行时数据（data/ 三份 JSON 与日志）生成在 exe 同目录，不打进包里。
+图标来自 `assets/`（`tools/make_icons.py` 生成）：既做 exe 图标，也打进包里给托盘用。
 """
 
+from pathlib import Path
+
 block_cipher = None
+
+ASSETS = Path(SPECPATH) / "assets"
 
 hidden = [
     "uvicorn.logging",
@@ -30,7 +35,7 @@ a = Analysis(
     ["main.py"],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[(str(ASSETS), "assets")],
     hiddenimports=hidden,
     hookspath=[],
     hooksconfig={},
@@ -64,5 +69,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,
+    icon=str(ASSETS / "handeck.ico"),
 )
