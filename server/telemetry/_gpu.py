@@ -1,203 +1,239 @@
-"""GPU 占用与温度：ctypes 直调 NVIDIA NVML。
+"""GPU 占用：ctypes 直调 Windows 性能计数器（PDH）。
 
-不引 pynvml——它还得管 DLL 搜索路径、版本兼容和结构体布局；ctypes 直调可控，
-而且不增加任何依赖（NVML 是驱动自带的 DLL，不进安装包）。
+为什么不用 NVML：
+  `nvml.dll` 从驱动包（DriverStore）加载，镜像 23 MB，`nvmlInit` 之后常驻约
+  20 MB 私有内存——只为了每 2 秒读一个百分比。Windows 10 1803+ 自带
+  `\\GPU Engine(*)\\Utilization Percentage` 计数器，底层数据与任务管理器同源，
+  A 卡 / N 卡 / 核显通用，而 `pdh.dll` 只有几百 KB。
 
-平台：
-  Windows → nvml.dll（驱动装在 System32，或 Program Files\\NVIDIA Corporation\\NVSMI）
-  Linux   → libnvidia-ml.so.1
-  macOS   → 没有 NVML，整块返回 None
+温度为什么恒为 None：
+  GPU 温度只有厂商驱动接口能给（NVML / ADLX）。为了一个温度数字在常驻进程里
+  拖一个 23 MB 的驱动 DLL 是本末倒置。前端对 `gpu_temp=None` 的处理是「藏掉那
+  一格」（HanDeck-client/src/js/ui-telemetry.js 的 renderTemp），不是报错；
+  状态条本来就按「读不到就不显示」设计的。
 
-没有 NVIDIA 显卡、或驱动没装、或函数缺失——全部安静返回 None，绝不抛到上层。
+聚合口径：
+  同一个引擎会被多个进程分时占用，所以先把同一 (luid, phys, eng) 上所有 pid 的
+  百分比相加；再对所有引擎取**最大值**。
+  取 max 而不取 sum：3D / Copy / VideoDecode 是并行工作的，相加会算出 180%
+  这种没有意义的数字。状态条要回答的是「这张卡现在忙不忙」。
 
-多卡怎么取：状态条只有一栏 GPU，要回答的是「这台电脑现在忙不忙」，所以取
-**当前占用最高的那张卡**。不按 0 号取——NVML 的设备顺序是 PCI 枚举顺序，
-0 号未必是主卡（笔记本核显 + 独显时 0 号常常是核显）。
+没有显卡、计数器缺失、或不是 Windows——全部安静返回 None，绝不抛到上层。
 """
 
 from __future__ import annotations
 
 import ctypes
+import ctypes.wintypes as wt
 import logging
+import re
 import sys
+import time
 
 logger = logging.getLogger(__name__)
 
-# NVML_TEMPERATURE_GPU
-_TEMPERATURE_GPU = 0
+_COUNTER_PATH = r"\GPU Engine(*)\Utilization Percentage"
 
-# 枚举设备数上限，防止驱动返回异常值把内存吃穿。
-_MAX_DEVICES = 16
+_PDH_FMT_DOUBLE = 0x00000200
+_PDH_MORE_DATA = 0x800007D2
+# PDH_CSTATUS_VALID_DATA / PDH_CSTATUS_NEW_DATA：只有这两个状态下的值可信。
+_PDH_STATUS_VALID = (0x00000000, 0x00000001)
 
-_WINDOWS_FALLBACK_PATHS = (
-    r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll",
-    r"C:\Windows\System32\nvml.dll",
+# 两次采样间隔太短时，速率计数器算出的是噪声（甚至 0）。2 秒一轮的调用方
+# 不会撞上，这里只防冷启动第一轮。
+_MIN_SAMPLE_SECONDS = 0.5
+
+# pid_1234_luid_0x00000000_0x0000d6c8_phys_0_eng_3_engtype_3d
+_INSTANCE_RE = re.compile(
+    r"^pid_\d+_luid_(0x[0-9a-f]+)_(0x[0-9a-f]+)_phys_(\d+)_eng_(\d+)_engtype_(\w+)$",
+    re.IGNORECASE,
 )
 
 
-class _Utilization(ctypes.Structure):
-    """nvmlUtilization_t：gpu 与 memory 两个百分比。"""
+class _CounterValue(ctypes.Structure):
+    """PDH_FMT_COUNTERVALUE。"""
 
     _fields_ = [
-        ("gpu", ctypes.c_uint),
-        ("memory", ctypes.c_uint),
+        ("status", wt.DWORD),
+        ("value", ctypes.c_double),
     ]
 
 
-class _Nvml:
-    """NVML 的最小封装。加载不到就整个不要。"""
+class _CounterValueItem(ctypes.Structure):
+    """PDH_FMT_COUNTERVALUE_ITEM_W：实例名 + 值。"""
 
-    def __init__(self, dll: ctypes.CDLL):
-        self.dll = dll
-        self._handles: list[ctypes.c_void_p] = []
-        self._ok = self._bind()
+    _fields_ = [
+        ("name", wt.LPWSTR),
+        ("value", _CounterValue),
+    ]
 
-    def _bind(self) -> bool:
-        """绑定需要的函数。老驱动缺某个函数就整个弃用，不做半残状态。"""
+
+class _PdhReader:
+    """一个常开的查询：打开一次，之后每轮只 collect + 读数组。"""
+
+    def __init__(self, pdh):
+        self._pdh = pdh
+        self._query = ctypes.c_void_p()
+        self._counter = ctypes.c_void_p()
+        self._last_usage: float | None = None
+        self._last_collect = 0.0
+        self._ok = self._open()
+
+    @property
+    def usable(self) -> bool:
+        return self._ok
+
+    def _open(self) -> bool:
         try:
-            dll = self.dll
-            dll.nvmlInit.argtypes = []
-            dll.nvmlInit.restype = ctypes.c_int
-            dll.nvmlShutdown.argtypes = []
-            dll.nvmlShutdown.restype = ctypes.c_int
-            dll.nvmlDeviceGetCount_v2.argtypes = [ctypes.POINTER(ctypes.c_uint)]
-            dll.nvmlDeviceGetCount_v2.restype = ctypes.c_int
-            dll.nvmlDeviceGetHandleByIndex_v2.argtypes = [
-                ctypes.c_uint,
-                ctypes.POINTER(ctypes.c_void_p),
-            ]
-            dll.nvmlDeviceGetHandleByIndex_v2.restype = ctypes.c_int
-            dll.nvmlDeviceGetUtilizationRates.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(_Utilization),
-            ]
-            dll.nvmlDeviceGetUtilizationRates.restype = ctypes.c_int
-            dll.nvmlDeviceGetTemperature.argtypes = [
-                ctypes.c_void_p,
-                ctypes.c_int,
-                ctypes.POINTER(ctypes.c_uint),
-            ]
-            dll.nvmlDeviceGetTemperature.restype = ctypes.c_int
-        except AttributeError as exc:
-            logger.debug("NVML 函数不全，放弃 GPU 遥测: %s", exc)
+            if self._pdh.PdhOpenQueryW(None, 0, ctypes.byref(self._query)) != 0:
+                return False
+            if (
+                self._pdh.PdhAddEnglishCounterW(
+                    self._query, _COUNTER_PATH, 0, ctypes.byref(self._counter)
+                )
+                != 0
+            ):
+                return False
+        except Exception as exc:  # pragma: no cover - 系统接口异常时兜底
+            logger.debug("打开 GPU 计数器失败: %s", exc)
             return False
+
+        # 速率计数器的第一次 collect 只是建基线，还读不出值。
+        self._collect()
         return True
 
-    def _ensure_handles(self) -> bool:
-        """初始化 NVML 并枚举全部设备。句柄只取一次，之后复用。"""
-        if self._handles:
-            return True
+    def _collect(self) -> None:
         try:
-            if self.dll.nvmlInit() != 0:
-                return False
-            count = ctypes.c_uint(0)
-            if self.dll.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0:
-                self.dll.nvmlShutdown()
-                return False
-            total = min(count.value, _MAX_DEVICES)
-            for index in range(total):
-                handle = ctypes.c_void_p()
-                if self.dll.nvmlDeviceGetHandleByIndex_v2(index, ctypes.byref(handle)) == 0:
-                    self._handles.append(handle)
-            return bool(self._handles)
-        except Exception as exc:
-            logger.debug("枚举 NVML 设备失败: %s", exc)
-            return False
+            self._pdh.PdhCollectQueryData(self._query)
+            self._last_collect = time.monotonic()
+        except Exception:
+            pass
 
-    def _read_device(self, handle) -> tuple[float | None, int | None]:
-        """读单张卡的 (占用, 温度)。"""
-        usage = _Utilization()
-        utilization = None
-        if self.dll.nvmlDeviceGetUtilizationRates(handle, ctypes.byref(usage)) == 0:
-            utilization = float(usage.gpu)
-
-        temperature = None
-        value = ctypes.c_uint(0)
-        if (
-            self.dll.nvmlDeviceGetTemperature(handle, _TEMPERATURE_GPU, ctypes.byref(value))
-            == 0
-        ):
-            temperature = int(value.value)
-
-        return utilization, temperature
-
-    def read(self) -> tuple[float | None, int | None]:
-        """返回 (占用百分比, 温度摄氏度)。
-
-        多卡时取占用最高的那张：状态条要回答的是「这台电脑现在忙不忙」，
-        不是「0 号卡忙不忙」。温度跟着占用最高的那张卡走，保持两数同源。
-        """
+    def read(self) -> float | None:
         if not self._ok:
-            return None, None
-        try:
-            if not self._ensure_handles():
-                return None, None
-
-            best_usage: float | None = None
-            best_temp: int | None = None
-            for handle in self._handles:
-                utilization, temperature = self._read_device(handle)
-                if utilization is None:
-                    continue
-                if best_usage is None or utilization > best_usage:
-                    best_usage = utilization
-                    best_temp = temperature
-
-            return best_usage, best_temp
-        except Exception as exc:
-            logger.debug("读取 NVML 状态失败: %s", exc)
-            return None, None
-
-
-def _load() -> _Nvml | None:
-    """按平台加载 NVML。加载不到就返回 None，不报错。"""
-    try:
-        if sys.platform == "win32":
-            try:
-                dll = ctypes.WinDLL("nvml.dll")
-            except OSError:
-                dll = None
-                for path in _WINDOWS_FALLBACK_PATHS:
-                    try:
-                        dll = ctypes.WinDLL(path)
-                        break
-                    except OSError:
-                        continue
-                if dll is None:
-                    return None
-        elif sys.platform.startswith("linux"):
-            try:
-                dll = ctypes.CDLL("libnvidia-ml.so.1")
-            except OSError:
-                return None
-        else:
-            # macOS 没有 NVML
             return None
-    except Exception as exc:
-        logger.debug("加载 NVML 失败: %s", exc)
+        if time.monotonic() - self._last_collect < _MIN_SAMPLE_SECONDS:
+            return self._last_usage
+
+        try:
+            if self._pdh.PdhCollectQueryData(self._query) != 0:
+                return self._last_usage
+            self._last_collect = time.monotonic()
+
+            # 实例数随时在变（每个进程每个引擎一条），缓冲区不够就重来，
+            # 三次拿不到就放弃这一轮，不至于把整条状态条拖死。
+            for _ in range(3):
+                size = wt.DWORD(0)
+                count = wt.DWORD(0)
+                status = self._pdh.PdhGetFormattedCounterArrayW(
+                    self._counter,
+                    _PDH_FMT_DOUBLE,
+                    ctypes.byref(size),
+                    ctypes.byref(count),
+                    None,
+                )
+                if status not in (_PDH_MORE_DATA, 0) or not size.value:
+                    break
+                buffer = ctypes.create_string_buffer(size.value)
+                status = self._pdh.PdhGetFormattedCounterArrayW(
+                    self._counter,
+                    _PDH_FMT_DOUBLE,
+                    ctypes.byref(size),
+                    ctypes.byref(count),
+                    buffer,
+                )
+                if status == 0:
+                    usage = self._aggregate(buffer, count.value)
+                    if usage is not None:
+                        self._last_usage = usage
+                    return self._last_usage
+        except Exception as exc:
+            logger.debug("读取 GPU 计数器失败: %s", exc)
+        return self._last_usage
+
+    @staticmethod
+    def _aggregate(buffer, count: int) -> float | None:
+        items = ctypes.cast(buffer, ctypes.POINTER(_CounterValueItem))
+        engines: dict[tuple[str, str, str, str], float] = {}
+        for index in range(count):
+            item = items[index]
+            if item.value.status not in _PDH_STATUS_VALID:
+                continue
+            match = _INSTANCE_RE.match(item.name or "")
+            if match is None:
+                continue
+            key = (match.group(1), match.group(2), match.group(3), match.group(4))
+            engines[key] = engines.get(key, 0.0) + item.value.value
+        if not engines:
+            return None
+        return min(100.0, max(engines.values()))
+
+
+def _load() -> _PdhReader | None:
+    """加载 pdh.dll 并打开查询。拿不到就返回 None，不报错。"""
+    if not sys.platform.startswith("win"):
+        return None
+    try:
+        pdh = ctypes.WinDLL("pdh.dll")
+    except OSError as exc:
+        logger.debug("加载 pdh.dll 失败: %s", exc)
         return None
 
-    nvml = _Nvml(dll)
-    return nvml if nvml._ok else None
+    # 签名钉死：HQUERY / HCOUNTER 在 64 位下是指针，让 ctypes 用默认 c_int
+    # 会截断句柄，调用必然失败。
+    pdh.PdhOpenQueryW.argtypes = [
+        wt.LPCWSTR,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    pdh.PdhOpenQueryW.restype = ctypes.c_ulong
+    pdh.PdhAddEnglishCounterW.argtypes = [
+        ctypes.c_void_p,
+        wt.LPCWSTR,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    pdh.PdhAddEnglishCounterW.restype = ctypes.c_ulong
+    pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+    pdh.PdhCollectQueryData.restype = ctypes.c_ulong
+    pdh.PdhGetFormattedCounterArrayW.argtypes = [
+        ctypes.c_void_p,
+        wt.DWORD,
+        ctypes.POINTER(wt.DWORD),
+        ctypes.POINTER(wt.DWORD),
+        ctypes.c_void_p,
+    ]
+    pdh.PdhGetFormattedCounterArrayW.restype = ctypes.c_ulong
+
+    try:
+        reader = _PdhReader(pdh)
+    except Exception as exc:  # pragma: no cover - 系统接口异常时兜底
+        logger.debug("初始化 GPU 计数器失败: %s", exc)
+        return None
+    return reader if reader.usable else None
 
 
-_nvml: _Nvml | None = None
+_reader: _PdhReader | None = None
 _loaded = False
 
 
-def _instance() -> _Nvml | None:
-    global _nvml, _loaded
+def _instance() -> _PdhReader | None:
+    global _reader, _loaded
     if not _loaded:
-        _nvml = _load()
+        _reader = _load()
         _loaded = True
-        if _nvml is None:
-            logger.info("未检测到 NVIDIA 显卡或 NVML，GPU 遥测不显示")
-    return _nvml
+        if _reader is None:
+            logger.info("未检测到可用的 GPU 计数器，状态条不显示 GPU")
+    return _reader
 
 
 def read() -> tuple[float | None, int | None]:
-    """返回 (GPU 占用百分比, GPU 温度摄氏度)。"""
-    nvml = _instance()
-    if nvml is None:
+    """返回 (GPU 占用百分比, GPU 温度)。
+
+    温度恒为 None：要温度就得把 23 MB 的厂商驱动 DLL 拉进常驻进程，
+    不划算（详见模块头）。前端对 None 的处理是藏掉那一格。
+    """
+    reader = _instance()
+    if reader is None:
         return None, None
-    return nvml.read()
+    return reader.read(), None
