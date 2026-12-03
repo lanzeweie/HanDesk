@@ -136,21 +136,6 @@ DEFAULT_ORDERLIST: list[dict[str, Any]] = [
         "_hidden": True,
         "_receipt": False,
     },
-    {
-        "action_id": "task_manager",
-        "title": "任务管理器",
-        "subtitle": "远程查看进程占用",
-        "icon": "activity",
-        "type": "button",
-        "accent": "blue",
-        "span": 1,
-        "require_confirm": False,
-        "_exec": "taskmgr.exe",
-        "_shell": "cmd",
-        "_wait": False,
-        "_hidden": True,
-        "_receipt": False,
-    },
 ]
 
 _locks: dict[str, threading.RLock] = {}
