@@ -23,6 +23,8 @@ from config import store
 from gui import dialogs
 from gui.icons import app_icon
 
+import i18n
+
 if TYPE_CHECKING:  # pragma: no cover
     from main import AppRuntime
 
@@ -37,6 +39,9 @@ _ID_DATA_DIR = wx.NewIdRef()
 _ID_VERSION = wx.NewIdRef()
 _ID_ABOUT = wx.NewIdRef()
 _ID_EXIT = wx.NewIdRef()
+_ID_LANG_SYSTEM = wx.NewIdRef()
+_ID_LANG_ZH = wx.NewIdRef()
+_ID_LANG_EN = wx.NewIdRef()
 
 _ICON_COLOR = wx.Colour(13, 132, 255)
 _ICON_TEXT = wx.Colour(255, 255, 255)
@@ -60,7 +65,7 @@ def _release_summary(notes: str | None) -> str:
             lines.append(line)
     text = " · ".join(lines)
     if not text:
-        return "有新版本可用，点开查看更新说明。"
+        return i18n.t("有新版本可用，点开查看更新说明。")
     return text if len(text) <= _UPDATE_NOTES_LIMIT else text[: _UPDATE_NOTES_LIMIT].rstrip() + "…"
 
 
@@ -157,7 +162,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
     def _tooltip_text(self) -> str:
         return (
             f"HanDeck · {store.get_server_name()}\n"
-            f"服务地址：{self._last_ip}:{self.runtime.effective_port}"
+            + i18n.t("服务地址：{addr}", addr=f"{self._last_ip}:{self.runtime.effective_port}")
         )
 
     def _on_tick(self, _event: wx.TimerEvent) -> None:
@@ -194,7 +199,9 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         menu.Append(header)
 
         address = wx.MenuItem(
-            menu, wx.ID_ANY, f"服务地址：{self._last_ip}:{self.runtime.effective_port}"
+            menu,
+            wx.ID_ANY,
+            i18n.t("服务地址：{addr}", addr=f"{self._last_ip}:{self.runtime.effective_port}"),
         )
         address.Enable(False)
         menu.Append(address)
@@ -205,35 +212,63 @@ class HanDeckTray(wx.adv.TaskBarIcon):
 
         menu.AppendSeparator()
 
-        item_pair_qr = menu.Append(_ID_PAIR_QR, "配对新手机（扫码）")
-        item_pair_pin = menu.Append(_ID_PAIR_PIN, "配对新手机（6 位口令）")
+        item_pair_qr = menu.Append(_ID_PAIR_QR, i18n.t("配对新手机（扫码）"))
+        item_pair_pin = menu.Append(_ID_PAIR_PIN, i18n.t("配对新手机（6 位口令）"))
         self.Bind(wx.EVT_MENU, lambda _e: self._on_pair("qr"), item_pair_qr)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_pair("pin"), item_pair_pin)
 
-        item_autostart = menu.AppendCheckItem(_ID_AUTOSTART, "开机自启动")
+        item_autostart = menu.AppendCheckItem(_ID_AUTOSTART, i18n.t("开机自启动"))
         item_autostart.Check(store.is_autostart_enabled())
         self.Bind(wx.EVT_MENU, self._on_toggle_autostart, item_autostart)
 
         menu.AppendSeparator()
 
-        item_editor = menu.Append(_ID_EDITOR, "打开编辑器")
+        item_editor = menu.Append(_ID_EDITOR, i18n.t("打开编辑器"))
         self.Bind(wx.EVT_MENU, self._on_open_editor, item_editor)
 
-        item_community = menu.Append(_ID_COMMUNITY, "打开命令社区")
+        item_community = menu.Append(_ID_COMMUNITY, i18n.t("打开命令社区"))
         self.Bind(wx.EVT_MENU, self._on_open_community, item_community)
 
-        item_dir = menu.Append(_ID_DATA_DIR, "打开数据目录")
+        item_dir = menu.Append(_ID_DATA_DIR, i18n.t("打开数据目录"))
         self.Bind(wx.EVT_MENU, self._on_open_data_dir, item_dir)
 
         menu.AppendSeparator()
 
-        item_about = menu.Append(_ID_ABOUT, "关于")
+        # 语言是单选：跟随系统 / 中文 / English。首启默认跟随系统。
+        lang_menu = wx.Menu()
+        current_pref = i18n.preference()
+        for item_id, value, label in (
+            (_ID_LANG_SYSTEM, i18n.PREF_SYSTEM, i18n.t("跟随系统")),
+            (_ID_LANG_ZH, i18n.PREF_ZH, "中文"),
+            (_ID_LANG_EN, i18n.PREF_EN, "English"),
+        ):
+            lang_item = lang_menu.AppendRadioItem(item_id, label)
+            lang_item.Check(current_pref == value)
+            self.Bind(
+                wx.EVT_MENU,
+                lambda _e, chosen=value: self._on_set_language(chosen),
+                lang_item,
+            )
+        menu.AppendSubMenu(lang_menu, i18n.t("语言"))
+
+        menu.AppendSeparator()
+
+        item_about = menu.Append(_ID_ABOUT, i18n.t("关于"))
         self.Bind(wx.EVT_MENU, self._on_about, item_about)
 
-        item_exit = menu.Append(_ID_EXIT, "退出 HanDeck")
+        item_exit = menu.Append(_ID_EXIT, i18n.t("退出 HanDeck"))
         self.Bind(wx.EVT_MENU, lambda _e: self._on_exit(), item_exit)
 
         return menu
+
+    def _on_set_language(self, value: str) -> None:
+        """切换界面语言：托盘自己立刻换，已经打开的窗口下次打开时才是新语言。"""
+        i18n.set_preference(value)
+        logger.info("界面语言切换为 %s", i18n.current())
+        # 签名清掉，下一次巡检就会按新语言重刷 tooltip 与菜单。
+        self._last_signature = None
+        self.SetIcon(make_tray_icon(), self._tooltip_text())
+        self._on_tick(None)  # type: ignore[arg-type]
 
     def _on_tray_right_down(self, event: wx.adv.TaskBarIconEvent) -> None:
         self._surface_windows()
@@ -273,7 +308,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         return version_check.is_newer(str(latest.get("version") or ""), store.SERVER_VERSION)
 
     def _version_label(self) -> str:
-        return f"当前版本 v{store.SERVER_VERSION}"
+        return i18n.t("当前版本 {version}", version=f"v{store.SERVER_VERSION}")
 
     def _startup_update_check(self) -> None:
         """启动后查一次；有新版本就发系统通知，点通知才开更新窗口。"""
@@ -290,7 +325,9 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             if self._update_available():
                 self._on_open_update()
             else:
-                dialogs.show_info(f"当前已是最新版本 v{store.SERVER_VERSION}。")
+                dialogs.show_info(
+                    i18n.t("当前已是最新版本 {version}。", version=f"v{store.SERVER_VERSION}")
+                )
             return
         self._check_update(notify=False)
 
@@ -315,12 +352,14 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         if latest is None:
             logger.info("检查更新失败，按无更新处理")
             if not notify:
-                dialogs.show_warning("检查更新失败，请检查网络后再试。")
+                dialogs.show_warning(i18n.t("检查更新失败，请检查网络后再试。"))
             return
         self._latest_release = latest
         if not self._update_available():
             if not notify:
-                dialogs.show_info(f"当前已是最新版本 v{store.SERVER_VERSION}。")
+                dialogs.show_info(
+                    i18n.t("当前已是最新版本 {version}。", version=f"v{store.SERVER_VERSION}")
+                )
             return
         logger.info("发现有新版本 v%s（当前 v%s）", latest.get("version"), store.SERVER_VERSION)
         if notify:
@@ -332,7 +371,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         """Windows 原生通知：标题带版本号，正文是更新内容，点一下开更新窗口。"""
         version = str(latest.get("version") or "")
         self._balloon(
-            f"HanDesk更新 v{version}",
+            i18n.t("HanDeck 更新 {version}", version=f"v{version}"),
             _release_summary(latest.get("notes")),
             msec=_UPDATE_BALLOON_MSEC,
             action="update",
@@ -387,7 +426,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             )
         except Exception:
             logger.exception("开启配对会话失败")
-            dialogs.show_error("无法生成配对信息，请查看日志。")
+            dialogs.show_error(i18n.t("无法生成配对信息，请查看日志。"))
             return
 
         if self._pair_window is not None:
@@ -417,7 +456,10 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             except Exception:
                 pass
             self._pair_window = None
-        self._balloon("HanDeck 配对成功", f"已与「{device_name}」完成配对")
+        self._balloon(
+            i18n.t("HanDeck 配对成功"),
+            i18n.t("已与「{name}」完成配对", name=device_name),
+        )
         self._on_tick(None)  # type: ignore[arg-type]
 
     def _balloon(
@@ -447,7 +489,11 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             logger.exception("任务栏气泡通知失败")
 
     def _on_pair_failed(self, reason: str) -> None:
-        self._balloon("HanDeck 配对新设备", f"配对失败：{reason}", warning=True)
+        self._balloon(
+            i18n.t("HanDeck 配对新设备"),
+            i18n.t("配对失败：{reason}", reason=reason),
+            warning=True,
+        )
 
     def _on_open_editor(self, _event) -> None:
         """打开本机浏览器编辑器。
@@ -463,7 +509,12 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             webbrowser.open(f"http://127.0.0.1:{port}/editor")
         except Exception:
             logger.exception("打开编辑器失败")
-            dialogs.show_error(f"打不开浏览器，请手动访问 http://127.0.0.1:{port}/editor")
+            dialogs.show_error(
+                i18n.t(
+                    "打不开浏览器，请手动访问 {url}",
+                    url=f"http://127.0.0.1:{port}/editor",
+                )
+            )
 
     def _on_open_community(self, _event) -> None:
         """打开指令社区：配好的卡片导出成一段 JSON 贴上去，别人的复制回来导入。"""
@@ -474,14 +525,17 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             webbrowser.open(url)
         except Exception:
             logger.exception("打开命令社区失败")
-            dialogs.show_error(f"打不开浏览器，社区地址：{url}")
+            dialogs.show_error(i18n.t("打不开浏览器，社区地址：{url}", url=url))
 
     def _on_toggle_autostart(self, event: wx.CommandEvent) -> None:
         enable = bool(event.IsChecked())
         if store.set_autostart(enable):
-            self._balloon("HanDeck", "已开启开机自启动" if enable else "已关闭开机自启动")
+            self._balloon(
+                "HanDeck",
+                i18n.t("已开启开机自启动") if enable else i18n.t("已关闭开机自启动"),
+            )
         else:
-            dialogs.show_error("写入注册表失败，可能被安全软件拦截。")
+            dialogs.show_error(i18n.t("写入注册表失败，可能被安全软件拦截。"))
         self._on_tick(None)  # type: ignore[arg-type]
 
     def _on_open_data_dir(self, _event) -> None:
@@ -489,7 +543,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             os.startfile(store.DATA_DIR)  # noqa: S606 - 打开资源管理器
         except OSError:
             logger.exception("打开数据目录失败")
-            dialogs.show_info(f"数据目录：{store.DATA_DIR}")
+            dialogs.show_info(i18n.t("数据目录：{path}", path=store.DATA_DIR))
 
     def _on_about(self, _event) -> None:
         """关于窗口：版本、版权、联系邮箱和两个可点击徽章。"""

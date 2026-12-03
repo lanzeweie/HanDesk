@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>HanDeck 编辑器</title>
+<title data-i18n>HanDeck 编辑器</title>
 <link rel="icon" href="/editor/assets/favicon.ico" sizes="any" />
 <link rel="icon" type="image/png" href="/editor/assets/favicon-32.png" sizes="32x32" />
 <link rel="apple-touch-icon" href="/editor/assets/apple-touch-icon.png" />
@@ -19,26 +19,26 @@
         <div class="brand-text">
             <div class="brand-title">HanDeck</div>
             <div class="brand-sub">
-                <button class="name-btn" id="name-btn" type="button" title="改这台电脑在手机上的名字">
-                    <span id="brand-name">正在读取配置</span>
+                <button class="name-btn" id="name-btn" type="button" title="改这台电脑在手机上的名字" data-i18n-title>
+                    <span id="brand-name" data-i18n>正在读取配置</span>
                     <span class="name-pencil" id="name-pencil"></span>
                 </button>
                 <input class="name-input hidden" id="name-input" maxlength="24" spellcheck="false"
-                       placeholder="这台电脑的名字" />
+                       placeholder="这台电脑的名字" data-i18n-placeholder />
                 <span class="brand-port" id="brand-port"></span>
             </div>
         </div>
     </div>
     <div class="topbar-actions">
-        <button class="btn btn-ghost" id="btn-community-top" type="button" title="在浏览器里打开命令社区">
-            <span class="btn-icon" id="btn-community-top-icon"></span><span>命令社区</span>
+        <button class="btn btn-ghost" id="btn-community-top" type="button" title="在浏览器里打开命令社区" data-i18n-title>
+            <span class="btn-icon" id="btn-community-top-icon"></span><span data-i18n>命令社区</span>
         </button>
         <button class="btn btn-ghost" id="btn-devices" type="button">
-            <span class="btn-icon" id="btn-devices-icon"></span><span>设备</span>
+            <span class="btn-icon" id="btn-devices-icon"></span><span data-i18n>设备</span>
         </button>
-        <span class="save-state" id="save-state">已保存</span>
+        <span class="save-state" id="save-state" data-i18n>已保存</span>
         <button class="btn btn-primary" id="btn-save">
-            <span class="btn-icon" id="btn-save-icon"></span><span>保存</span>
+            <span class="btn-icon" id="btn-save-icon"></span><span data-i18n>保存</span>
         </button>
     </div>
 </header>
@@ -48,14 +48,14 @@
     <!-- 指令列表：顺序就是手机上的顺序 -->
     <aside class="panel list-panel" id="list-panel">
         <div class="panel-head">
-            <h1 class="panel-title" data-help="手机主界面上，这些卡片从上到下就是这个顺序。按住一条拖动，可以换位置。">指令</h1>
+            <h1 class="panel-title" data-help="手机主界面上，这些卡片从上到下就是这个顺序。按住一条拖动，可以换位置。" data-i18n-help data-i18n>指令</h1>
             <div class="panel-actions">
                 <button class="btn btn-ghost" id="btn-import" type="button"
-                        data-help="从命令社区复制一段 JSON，粘进来就多一条一样的指令。">
-                    <span class="btn-icon" id="btn-import-icon"></span><span>导入</span>
+                        data-help="从命令社区复制一段 JSON，粘进来就多一条一样的指令。" data-i18n-help>
+                    <span class="btn-icon" id="btn-import-icon"></span><span data-i18n>导入</span>
                 </button>
                 <button class="btn btn-ghost" id="btn-add">
-                    <span class="btn-icon" id="btn-add-icon"></span><span>新建</span>
+                    <span class="btn-icon" id="btn-add-icon"></span><span data-i18n>新建</span>
                 </button>
             </div>
         </div>
@@ -65,76 +65,76 @@
     <!-- 编辑区 -->
     <section class="panel form-panel">
         <div class="form-scroll" id="form-scroll">
-            <div class="form-empty" id="form-empty">未选择指令</div>
+            <div class="form-empty" id="form-empty" data-i18n>未选择指令</div>
 
             <div id="form-fields" class="hidden">
 
                 <section class="group">
                     <div class="group-head">
-                        <h2 class="group-title" data-help="手机上这张卡片长什么样：标题、说明、图标、颜色。">卡片</h2>
+                        <h2 class="group-title" data-help="手机上这张卡片长什么样：标题、说明、图标、颜色。" data-i18n-help data-i18n>卡片</h2>
                         <div class="group-actions">
                             <button class="link-action" id="btn-export" type="button"
-                                    data-help="把这张卡片复制成一段 JSON，贴到命令社区里别人就能用。">
-                                <span class="btn-icon" id="btn-export-icon"></span><span>导出</span>
+                                    data-help="把这张卡片复制成一段 JSON，贴到命令社区里别人就能用。" data-i18n-help>
+                                <span class="btn-icon" id="btn-export-icon"></span><span data-i18n>导出</span>
                             </button>
                             <button class="link-danger" id="btn-delete" type="button">
-                                <span class="btn-icon" id="btn-delete-icon"></span><span>删除</span>
+                                <span class="btn-icon" id="btn-delete-icon"></span><span data-i18n>删除</span>
                             </button>
                         </div>
                     </div>
 
                     <div class="group-grid">
                         <div class="field">
-                            <label class="label" for="f-title" data-help="卡片上最显眼的一行字，四个到八个字最好认。">标题</label>
-                            <input class="input input-xl" id="f-title" maxlength="20" placeholder="一键锁屏" />
+                            <label class="label" for="f-title" data-help="卡片上最显眼的一行字，四个到八个字最好认。" data-i18n-help data-i18n>标题</label>
+                            <input class="input input-xl" id="f-title" maxlength="20" placeholder="一键锁屏" data-i18n-placeholder />
                         </div>
 
                         <div class="field">
-                            <label class="label" for="f-subtitle" data-help="标题下面的一行小字，写清什么时候用它。">说明</label>
-                            <input class="input" id="f-subtitle" maxlength="32" placeholder="离开座位时快速锁定" />
+                            <label class="label" for="f-subtitle" data-help="标题下面的一行小字，写清什么时候用它。" data-i18n-help data-i18n>说明</label>
+                            <input class="input" id="f-subtitle" maxlength="32" placeholder="离开座位时快速锁定" data-i18n-placeholder />
                         </div>
 
                         <div class="field">
-                            <span class="label" data-help="手机上显示的图标，点开可以按分组找，也能搜名字。">图标</span>
+                            <span class="label" data-help="手机上显示的图标，点开可以按分组找，也能搜名字。" data-i18n-help data-i18n>图标</span>
                             <button class="icon-trigger" id="icon-trigger" type="button">
                                 <span class="icon-preview" id="icon-preview"></span>
-                                <span class="icon-name" id="icon-name">闪电</span>
-                                <span class="icon-change">换一个</span>
+                                <span class="icon-name" id="icon-name" data-i18n>闪电</span>
+                                <span class="icon-change" data-i18n>换一个</span>
                             </button>
                         </div>
 
                         <div class="field">
-                            <span class="label" data-help="图标底色，手机卡片的整体色调跟着它走。点最后一个加号可以用系统调色板挑任意颜色。">颜色</span>
+                            <span class="label" data-help="图标底色，手机卡片的整体色调跟着它走。点最后一个加号可以用系统调色板挑任意颜色。" data-i18n-help data-i18n>颜色</span>
                             <div class="swatches" id="f-accent"></div>
                         </div>
                     </div>
                 </section>
 
                 <section class="group">
-                    <h2 class="group-title" data-help="点按或拖动时的执行方式。">操作</h2>
+                    <h2 class="group-title" data-help="点按或拖动时的执行方式。" data-i18n-help data-i18n>操作</h2>
 
                     <div class="inline-row">
                         <div class="inline-item">
-                            <span class="label">类型</span>
+                            <span class="label" data-i18n>类型</span>
                             <div class="segmented" id="f-type">
-                                <button data-value="button" data-help="按一次执行一次，不留状态。适合锁屏、关机、打开程序。">按钮</button>
-                                <button data-value="toggle" data-help="记住开和关两种状态，开的时候跑一条命令，关的时候跑另一条。">开关</button>
-                                <button data-value="slider" data-help="拖出一个数值，每拖一次跑一次命令，命令里的 {value} 换成当前数值。">滑块</button>
+                                <button data-value="button" data-help="按一次执行一次，不留状态。适合锁屏、关机、打开程序。" data-i18n-help>按钮</button>
+                                <button data-value="toggle" data-help="记住开和关两种状态，开的时候跑一条命令，关的时候跑另一条。" data-i18n-help>开关</button>
+                                <button data-value="slider" data-help="拖出一个数值，每拖一次跑一次命令，命令里的 {value} 换成当前数值。" data-i18n-help>滑块</button>
                             </div>
                         </div>
 
                         <div class="inline-item">
-                            <span class="label" data-help="半宽两条并排，整行独占一行。">宽度</span>
+                            <span class="label" data-help="半宽两条并排，整行独占一行。" data-i18n-help data-i18n>宽度</span>
                             <div class="segmented" id="f-width">
-                                <button data-value="1">半宽</button>
-                                <button data-value="2">整行</button>
+                                <button data-value="1" data-i18n>半宽</button>
+                                <button data-value="2" data-i18n>整行</button>
                             </div>
                         </div>
                     </div>
                 </section>
 
                 <section class="group">
-                    <h2 class="group-title" data-help="手机上按下去以后，这台电脑执行的命令。">执行</h2>
+                    <h2 class="group-title" data-help="手机上按下去以后，这台电脑执行的命令。" data-i18n-help data-i18n>执行</h2>
                     <div id="exec-body"></div>
                 </section>
 
@@ -145,7 +145,7 @@
     <!-- 预览 -->
     <aside class="panel preview-panel">
         <div class="panel-head">
-            <h1 class="panel-title" data-help="手机上自定指令页的样子，改哪一项这里都跟着变。">预览</h1>
+            <h1 class="panel-title" data-help="手机上自定指令页的样子，改哪一项这里都跟着变。" data-i18n-help data-i18n>预览</h1>
             <span class="count" id="preview-count">0 条</span>
         </div>
         <div class="panel-body">
@@ -159,7 +159,7 @@
                 </div>
                 <div class="phone-title">
                     <span class="dot" id="preview-dot"></span>
-                    <span class="name" id="preview-host">我的电脑</span>
+                    <span class="name" id="preview-host" data-i18n>我的电脑</span>
                 </div>
                 <div class="phone-grid" id="preview-grid"></div>
             </div>
@@ -169,17 +169,17 @@
 </main>
 
 <div class="icon-pop hidden" id="icon-pop">
-    <input class="input" id="icon-search" placeholder="搜图标：锁、音量、显示器" />
+    <input class="input" id="icon-search" placeholder="搜图标：锁、音量、显示器" data-i18n-placeholder />
     <div class="icon-grid-scroll" id="icon-groups"></div>
 </div>
 
 <div class="modal hidden" id="devices-modal">
     <div class="modal-card">
         <div class="modal-head">
-            <h2 class="modal-title">已配对设备</h2>
-            <button class="modal-close" id="btn-close-devices" type="button" aria-label="关闭"></button>
+            <h2 class="modal-title" data-i18n>已配对设备</h2>
+            <button class="modal-close" id="btn-close-devices" type="button" aria-label="关闭" data-i18n-aria></button>
         </div>
-        <p class="modal-sub">移出后这台手机要重新扫码才能连上。</p>
+        <p class="modal-sub" data-i18n>移出后这台手机要重新扫码才能连上。</p>
         <div class="device-list" id="device-list"></div>
     </div>
 </div>
@@ -187,23 +187,23 @@
 <div class="modal hidden" id="import-modal">
     <div class="modal-card">
         <div class="modal-head">
-            <h2 class="modal-title">导入指令</h2>
-            <button class="modal-close" id="btn-close-import" type="button" aria-label="关闭"></button>
+            <h2 class="modal-title" data-i18n>导入指令</h2>
+            <button class="modal-close" id="btn-close-import" type="button" aria-label="关闭" data-i18n-aria></button>
         </div>
-        <p class="modal-sub">在命令社区里复制一条指令的 JSON，粘到下面的框里。</p>
+        <p class="modal-sub" data-i18n>在命令社区里复制一条指令的 JSON，粘到下面的框里。</p>
         <div class="import-row">
             <button class="btn btn-ghost" id="btn-community" type="button">
-                <span class="btn-icon" id="btn-community-icon"></span><span>打开命令社区</span>
+                <span class="btn-icon" id="btn-community-icon"></span><span data-i18n>打开命令社区</span>
             </button>
             <button class="btn btn-ghost" id="btn-paste" type="button">
-                <span class="btn-icon" id="btn-paste-icon"></span><span>读剪贴板</span>
+                <span class="btn-icon" id="btn-paste-icon"></span><span data-i18n>读剪贴板</span>
             </button>
         </div>
         <textarea class="import-text" id="import-text" spellcheck="false"
                   placeholder='{"title": "一键锁屏", "_exec": "rundll32.exe user32.dll,LockWorkStation"}'></textarea>
         <div class="import-error hidden" id="import-error"></div>
         <div class="modal-foot">
-            <button class="btn btn-primary" id="btn-import-do" type="button">导入</button>
+            <button class="btn btn-primary" id="btn-import-do" type="button" data-i18n>导入</button>
         </div>
     </div>
 </div>
@@ -211,6 +211,7 @@
 <div class="tip" id="tip" role="tooltip"></div>
 <div class="toast" id="toast"></div>
 
+<script src="/editor/assets/i18n.js"></script>
 <script src="/editor/assets/icons.js"></script>
 <script src="/editor/assets/app.js"></script>
 </body>

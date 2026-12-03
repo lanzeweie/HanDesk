@@ -12,10 +12,11 @@ from gui import theme
 from gui.dialogs import AccentButton, LinkBadge
 from gui.icons import icon_png
 
+import i18n
+
 _ICON_SIZE = 64
 _GITHUB_URL = "https://github.com/lanzeweie/HanDesk"
 _WINDOW_SIZE = (380, 420)
-_COPYRIGHT = "版权所有 © 涵涵大王"
 
 
 class AboutDialog(wx.Dialog):
@@ -26,7 +27,7 @@ class AboutDialog(wx.Dialog):
         *,
         store_url: str,
     ) -> None:
-        super().__init__(parent, title="关于 HanDeck", style=wx.DEFAULT_DIALOG_STYLE)
+        super().__init__(parent, title=i18n.t("关于 HanDeck"), style=wx.DEFAULT_DIALOG_STYLE)
         theme.style_window(self)
         theme.apply_caption_colours(self, background=theme.BG)
 
@@ -45,7 +46,7 @@ class AboutDialog(wx.Dialog):
         theme.style_text(version_label, size=9.5, colour=theme.SUBTLE)
         root.Add(version_label, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, theme.dp(self, 2))
 
-        copyright_label = wx.StaticText(self, label=_COPYRIGHT)
+        copyright_label = wx.StaticText(self, label=i18n.t("版权所有 © 涵涵大王"))
         theme.style_text(copyright_label, size=10)
         root.Add(
             copyright_label,
@@ -59,7 +60,7 @@ class AboutDialog(wx.Dialog):
             vgap=theme.dp(self, 3),
             hgap=theme.dp(self, 10),
         )
-        email_label = wx.StaticText(self, label="邮箱")
+        email_label = wx.StaticText(self, label=i18n.t("联系邮箱"))
         theme.style_text(email_label, size=9.5, colour=theme.SUBTLE)
         contact.Add(email_label, 0, wx.ALIGN_TOP)
 
@@ -78,7 +79,7 @@ class AboutDialog(wx.Dialog):
             wx.RIGHT,
             theme.dp(self, 10),
         )
-        badges.Add(LinkBadge(self, "微软商店", store_url), 0)
+        badges.Add(LinkBadge(self, i18n.t("微软商店"), store_url), 0)
         root.Add(
             badges,
             0,
@@ -88,7 +89,7 @@ class AboutDialog(wx.Dialog):
 
         root.AddStretchSpacer(1)
 
-        close = AccentButton(self, "关闭")
+        close = AccentButton(self, i18n.t("关闭"))
         close.Bind(wx.EVT_BUTTON, self._on_close)
         root.Add(close, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.BOTTOM, pad)
 

@@ -12,14 +12,21 @@
         devices: '/editor/api/devices',
     };
 
+    /** 取译文：语言由服务端渲染页面时定好（<html data-lang>），运行期不切换。 */
+    const T =
+        (window.HD_I18N && window.HD_I18N.T) ||
+        function (text) {
+            return text;
+        };
+
     const SVG = window.HAN_DECK_SVG || {};
     const ICON_GROUPS = window.HAN_DECK_ICONS || [];
 
     const ACCENTS = [
-        { id: 'blue', name: '蓝', hex: '#0d84ff' },
-        { id: 'orange', name: '橙', hex: '#ff6900' },
-        { id: 'green', name: '绿', hex: '#00b578' },
-        { id: 'red', name: '红', hex: '#ff3b30' },
+        { id: 'blue', name: T('蓝'), hex: '#0d84ff' },
+        { id: 'orange', name: T('橙'), hex: '#ff6900' },
+        { id: 'green', name: T('绿'), hex: '#00b578' },
+        { id: 'red', name: T('红'), hex: '#ff3b30' },
     ];
 
     // 预设色板：点一下就用，最后那个虚线块开系统调色板挑任意颜色。
@@ -116,7 +123,7 @@
     function markDirty(dirty) {
         state.dirty = dirty;
         const node = $('save-state');
-        node.textContent = dirty ? '未保存' : '已保存';
+        node.textContent = dirty ? T('未保存') : T('已保存');
         node.classList.toggle('dirty', dirty);
         $('btn-save').disabled = !dirty;
     }
@@ -127,8 +134,8 @@
             '<div class="' + classes + '" id="' + id + '">' +
             options.map((option) => (
                 '<button type="button" data-value="' + option.value + '"' +
-                (option.help ? ' data-help="' + esc(option.help) + '"' : '') +
-                (option.value === active ? ' class="active"' : '') + '>' + esc(option.label) + '</button>'
+                (option.help ? ' data-help="' + esc(T(option.help)) + '"' : '') +
+                (option.value === active ? ' class="active"' : '') + '>' + esc(T(option.label)) + '</button>'
             )).join('') +
             '</div>'
         );
@@ -147,7 +154,7 @@
     function stateChip(item) {
         if (item.type === 'toggle') {
             return '<span class="row-state' + (item.value ? ' on' : '') + '">' +
-                (item.value ? '已开启' : '已关闭') + '</span>';
+                (item.value ? T('已开启') : T('已关闭')) + '</span>';
         }
         if (item.type === 'slider') {
             return '<span class="row-state">' + esc(item.value) + esc(item.unit || '') + '</span>';
@@ -159,7 +166,7 @@
         const root = $('action-list');
 
         if (!state.items.length) {
-            root.innerHTML = '<div class="empty">还没有指令。<br />点右上角「新建」加一条。</div>';
+            root.innerHTML = '<div class="empty">' + T('还没有指令。<br />点右上角「新建」加一条。') + '</div>';
             return;
         }
 
@@ -169,8 +176,8 @@
             '<span class="row-grip">' + icon('grip-vertical') + '</span>' +
             '<span class="row-icon" ' + toneVars(item) + '>' + icon(item.icon) + '</span>' +
             '<span class="row-main">' +
-            '  <span class="row-title">' + esc(item.title || '未命名') + '</span>' +
-            '  <span class="row-sub">' + esc(item.subtitle || '没有说明') + '</span>' +
+            '  <span class="row-title">' + esc(item.title || T('未命名')) + '</span>' +
+            '  <span class="row-sub">' + esc(item.subtitle || T('没有说明')) + '</span>' +
             '</span>' +
             stateChip(item) +
             '</div>'
@@ -266,7 +273,7 @@
         } else if (item.type === 'slider') {
             corner = '<span class="card-value">' + esc(value) + esc(item.unit || '') + '</span>';
         } else if (item.require_confirm) {
-            corner = '<span class="card-flag">需确认</span>';
+            corner = '<span class="card-flag">' + T('需确认') + '</span>';
         }
 
         return (
@@ -276,7 +283,7 @@
             corner +
             '</div>' +
             '<div>' +
-            '  <div class="card-title">' + esc(item.title || '未命名') + '</div>' +
+            '  <div class="card-title">' + esc(item.title || T('未命名')) + '</div>' +
             '  <div class="card-sub">' + esc(item.subtitle || '') + '</div>' +
             '</div>' +
             (item.type === 'slider' ? '<div class="card-bar" style="--fill:' + fill + '%"></div>' : '') +
@@ -286,15 +293,15 @@
 
     function renderPreview() {
         const grid = $('preview-grid');
-        $('preview-count').textContent = state.items.length + ' 条';
+        $('preview-count').textContent = T('{count} 条', { count: state.items.length });
 
         if (!state.items.length) {
-            grid.innerHTML = '<div class="card placeholder">这里会出现你的指令</div>';
+            grid.innerHTML = '<div class="card placeholder">' + T('这里会出现你的指令') + '</div>';
         } else {
             grid.innerHTML = state.items.map(cardMarkup).join('');
         }
 
-        $('preview-host').textContent = state.serverName || '我的电脑';
+        $('preview-host').textContent = state.serverName || T('我的电脑');
         $('preview-clock').textContent = new Date().toTimeString().slice(0, 5);
         $('preview-dot').innerHTML = icon('laptop');
     }
@@ -311,7 +318,7 @@
 
         $('f-title').value = item.title || '';
         $('f-subtitle').value = item.subtitle || '';
-        $('icon-name').textContent = ICON_LABEL[item.icon] || '未选择';
+        $('icon-name').textContent = ICON_LABEL[item.icon] || T('未选择');
         $('icon-preview').innerHTML = icon(item.icon);
         applyAccent(item);
 
@@ -340,9 +347,9 @@
             'aria-label="' + color + '" title="' + color + '"></button>'
         )).join('') +
             '<label class="swatch swatch-pick' + (custom ? ' active' : '') + '" id="f-color-tile" ' +
-            'style="--c:' + hex + '" title="自定义颜色">' +
+            'style="--c:' + hex + '" title="' + T('自定义颜色') + '">' +
             icon('plus') +
-            '<input type="color" id="f-color" value="' + hex + '" aria-label="选择颜色" />' +
+            '<input type="color" id="f-color" value="' + hex + '" aria-label="' + T('选择颜色') + '" />' +
             '</label>';
 
         $('f-color').value = hex;
@@ -362,15 +369,15 @@
         return (
             '<div class="field' + (options.wide ? ' span-2' : '') + '">' +
             (options.label
-                ? '<span class="label" data-help="' + esc(options.help) + '">' + esc(options.label) + '</span>'
+                ? '<span class="label" data-help="' + esc(T(options.help)) + '">' + esc(T(options.label)) + '</span>'
                 : '') +
             '<div class="cmd-box">' +
             '<textarea class="cmd" id="cmd-' + options.key + '" data-key="' + options.key + '" ' +
-            'spellcheck="false" placeholder="' + esc(options.placeholder) + '"></textarea>' +
+            'spellcheck="false" placeholder="' + esc(T(options.placeholder)) + '"></textarea>' +
             '<div class="cmd-bar">' +
-            '<span class="cmd-note">' + esc(options.note || '') + '</span>' +
+            '<span class="cmd-note">' + esc(T(options.note || '')) + '</span>' +
             '<button class="btn-test" type="button" data-test="' + options.key + '">' +
-            icon('play') + '<span>测试</span></button>' +
+            icon('play') + '<span>' + T('测试') + '</span></button>' +
             '</div>' +
             '</div>' +
             '<div class="test-out hidden" id="out-' + options.key + '"></div>' +
@@ -381,7 +388,7 @@
     function inlineItem(label, help, control) {
         return (
             '<div class="inline-item">' +
-            '<span class="label"' + (help ? ' data-help="' + esc(help) + '"' : '') + '>' + esc(label) + '</span>' +
+            '<span class="label"' + (help ? ' data-help="' + esc(T(help)) + '"' : '') + '>' + esc(T(label)) + '</span>' +
             control +
             '</div>'
         );
@@ -400,7 +407,7 @@
                 '<div class="inline-switch">' +
                 '<button class="switch" id="f-value" role="switch" aria-checked="' +
                 (item.value ? 'true' : 'false') + '"></button>' +
-                '<span class="switch-word">' + (item.value ? '已开启' : '已关闭') + '</span>' +
+                '<span class="switch-word">' + (item.value ? T('已开启') : T('已关闭')) + '</span>' +
                 '</div>');
         }
 
@@ -443,8 +450,9 @@
 
         markup +=
             '<div class="inline-item' + (item.require_confirm ? '' : ' hidden') + '" id="confirm-msg-item">' +
-            '<span class="label">确认文案</span>' +
-            '<input class="input inline-input" id="f-confirm-msg" maxlength="40" placeholder="确定要关机吗？" />' +
+            '<span class="label">' + T('确认文案') + '</span>' +
+            '<input class="input inline-input" id="f-confirm-msg" maxlength="40" placeholder="' +
+            esc(T('确定要关机吗？')) + '" />' +
             '</div>';
 
         return '<div class="inline-row span-2">' + markup + '</div>' +
@@ -456,11 +464,15 @@
     function receiptNote(item) {
         if (!item._receipt) return '';
         if (item._wait) {
-            return '命令要自己退出才有回执。连续 60 秒没有任何输出会当成卡住停掉；' +
-                '任务管理器这类一直不关的程序会跑满 5 分钟被强制结束。';
+            return T(
+                '命令要自己退出才有回执。连续 60 秒没有任何输出会当成卡住停掉；' +
+                    '任务管理器这类一直不关的程序会跑满 5 分钟被强制结束。'
+            );
         }
-        return '程序一起来就先回一条「已启动」。真正的回执要等它自己退出，' +
-            '任务管理器这类可能永远等不到。';
+        return T(
+            '程序一起来就先回一条「已启动」。真正的回执要等它自己退出，' +
+                '任务管理器这类可能永远等不到。'
+        );
     }
 
     function paintReceiptNote(item) {
@@ -491,20 +503,24 @@
                 key: 'exec', label: '命令', wide: true,
                 help: '拖动滑块时电脑跑这条命令。写 {value} 的位置会换成当前数值。',
                 placeholder: '"D:\\Tools\\monitor.exe" --brightness {value}',
-                note: '{value} 换成 ' + num(item.min, 0) + '–' + num(item.max, 100) + ' 之间的数值',
+                note: T('{value} 换成 {min}–{max} 之间的数值', {
+                    value: '{value}',
+                    min: num(item.min, 0),
+                    max: num(item.max, 100),
+                }),
             });
             markup +=
                 '<div class="field span-2">' +
                 '<div class="range-grid">' +
-                '  <div><span class="label" data-help="滑块最左端是多少。">最小值</span>' +
+                '  <div><span class="label" data-help="' + esc(T('滑块最左端是多少。')) + '">' + T('最小值') + '</span>' +
                 '    <input class="input" type="number" data-field="min" value="' + num(item.min, 0) + '" /></div>' +
-                '  <div><span class="label" data-help="滑块最右端是多少。">最大值</span>' +
+                '  <div><span class="label" data-help="' + esc(T('滑块最右端是多少。')) + '">' + T('最大值') + '</span>' +
                 '    <input class="input" type="number" data-field="max" value="' + num(item.max, 100) + '" /></div>' +
-                '  <div><span class="label" data-help="每拖一格跳多少。1 最顺，10 最省事。">步长</span>' +
+                '  <div><span class="label" data-help="' + esc(T('每拖一格跳多少。1 最顺，10 最省事。')) + '">' + T('步长') + '</span>' +
                 '    <input class="input" type="number" data-field="step" min="1" value="' + num(item.step, 1) + '" /></div>' +
-                '  <div><span class="label" data-help="数值后面跟的单位，比如 % 或 dB，可以不填。">单位</span>' +
+                '  <div><span class="label" data-help="' + esc(T('数值后面跟的单位，比如 % 或 dB，可以不填。')) + '">' + T('单位') + '</span>' +
                 '    <input class="input" data-field="unit" maxlength="6" value="' + esc(item.unit || '') + '" /></div>' +
-                '  <div><span class="label" data-help="测试命令时用的数值，也决定手机第一次显示多少。">当前数值</span>' +
+                '  <div><span class="label" data-help="' + esc(T('测试命令时用的数值，也决定手机第一次显示多少。')) + '">' + T('当前数值') + '</span>' +
                 '    <input class="input" type="number" data-field="value" value="' + num(item.value, 50) + '" /></div>' +
                 '</div>' +
                 '</div>';
@@ -538,7 +554,7 @@
         if (!warn) return;
         const sliderOff = item.type === 'slider' && !item.require_confirm;
         warn.classList.toggle('hidden', !sliderOff);
-        warn.textContent = '滑块每拖一次都会执行一次命令。关掉确认后，拖到一半松手的数值也会直接执行。';
+        warn.textContent = T('滑块每拖一次都会执行一次命令。关掉确认后，拖到一半松手的数值也会直接执行。');
     }
 
     // ------------------------------------------------------------ 测试
@@ -565,7 +581,7 @@
         if (!button.dataset.label) {
             button.dataset.label = button.innerHTML;
         }
-        button.innerHTML = running ? '<span>停止</span>' : button.dataset.label;
+        button.innerHTML = running ? '<span>' + T('停止') + '</span>' : button.dataset.label;
         button.classList.toggle('stopping', running);
     }
 
@@ -576,7 +592,7 @@
             (stdout || stderr
                 ? '<pre class="test-body">' + esc(stdout) +
                   (stderr ? '<span class="test-err">' + esc(stderr) + '</span>' : '') + '</pre>'
-                : '<div class="test-empty">还没有输出。</div>');
+                : '<div class="test-empty">' + T('还没有输出。') + '</div>');
     }
 
     function stopTest() {
@@ -606,14 +622,14 @@
         const command = (field ? field.value : '').trim();
         const out = $('out-' + key);
         if (!command) {
-            toast('先写命令，再点测试');
+            toast(T('先写命令，再点测试'));
             if (field) field.focus();
             return;
         }
 
         const rendered = command.replace(/\{value\}/g, String(sampleValue(item, key)));
         out.classList.remove('hidden');
-        paintLive(out, '正在执行', '', '');
+        paintLive(out, T('正在执行'), '', '');
         setTestButton(button, true);
 
         const controller = new AbortController();
@@ -666,7 +682,7 @@
                     if (event.stream && event.text) {
                         if (event.stream === 'stderr') stderr = clip(stderr + event.text);
                         else stdout = clip(stdout + event.text);
-                        paintLive(out, '正在执行', stdout, stderr);
+                        paintLive(out, T('正在执行'), stdout, stderr);
                     }
                 }
             }
@@ -674,14 +690,14 @@
             out.className = 'test-out fail';
             if (error && error.name === 'AbortError') {
                 out.innerHTML =
-                    '<div class="test-head">已经停掉</div>' +
+                    '<div class="test-head">' + T('已经停掉') + '</div>' +
                     (stdout || stderr
                         ? '<pre class="test-body">' + esc(stdout) +
                           (stderr ? '<span class="test-err">' + esc(stderr) + '</span>' : '') + '</pre>'
                         : '');
             } else {
                 out.innerHTML =
-                    '<div class="test-head">没跑起来</div>' +
+                    '<div class="test-head">' + T('没跑起来') + '</div>' +
                     '<pre class="test-body">' + esc(friendlyNetError(error)) + '</pre>';
             }
         } finally {
@@ -695,9 +711,9 @@
     function friendlyNetError(error) {
         const raw = (error && error.message) || String(error || '');
         if (/Failed to fetch|NetworkError|Load failed|net::ERR/i.test(raw)) {
-            return '连不上本机服务：HanDeck 可能已经退出。重新启动后再点测试。';
+            return T('连不上本机服务：HanDeck 可能已经退出。重新启动后再点测试。');
         }
-        return raw || '测试没有跑完';
+        return raw || T('测试没有跑完');
     }
 
     function paintTestDone(out, data, stdout, stderr) {
@@ -709,7 +725,7 @@
 
         if (data.started === false) {
             out.className = 'test-out fail';
-            out.innerHTML = '<div class="test-head">没跑起来</div>' +
+            out.innerHTML = '<div class="test-head">' + T('没跑起来') + '</div>' +
                 '<pre class="test-body">' + esc(data.message || '') + '</pre>';
             return;
         }
@@ -717,27 +733,33 @@
         if (data.stopped === 'idle') {
             out.className = 'test-out fail';
             out.innerHTML =
-                '<div class="test-head">' + num(data.idle_seconds, 15) + ' 秒没有任何输出，已经停掉</div>' +
-                '<div class="test-empty">命令可能卡在等输入，或者它自己不会退出。' +
-                '要看到这条命令的真实结果，改用带输出的循环再试。</div>' + body;
+                '<div class="test-head">' +
+                T('{seconds} 秒没有任何输出，已经停掉', { seconds: num(data.idle_seconds, 15) }) +
+                '</div>' +
+                '<div class="test-empty">' +
+                T('命令可能卡在等输入，或者它自己不会退出。要看到这条命令的真实结果，改用带输出的循环再试。') +
+                '</div>' + body;
             return;
         }
 
         if (data.stopped === 'max') {
             out.className = 'test-out fail';
             out.innerHTML =
-                '<div class="test-head">跑满 ' + num(data.max_seconds, 300) + ' 秒，已经停掉</div>' +
-                '<div class="test-empty">这么大的活建议写成脚本，勾上「显示回执」，' +
-                '在手机上边跑边看。</div>' + body;
+                '<div class="test-head">' +
+                T('跑满 {seconds} 秒，已经停掉', { seconds: num(data.max_seconds, 300) }) +
+                '</div>' +
+                '<div class="test-empty">' +
+                T('这么大的活建议写成脚本，勾上「显示回执」，在手机上边跑边看。') +
+                '</div>' + body;
             return;
         }
 
         const ok = data.returncode === 0;
         out.className = 'test-out ' + (ok ? 'ok' : 'fail');
         out.innerHTML =
-            '<div class="test-head">' + (ok ? '跑通了' : '命令返回了错误') +
-            ' · 退出码 ' + esc(data.returncode) + ' · ' + esc(data.duration_ms) + ' 毫秒</div>' +
-            (body || '<div class="test-empty">命令跑完了，没有输出。</div>');
+            '<div class="test-head">' + (ok ? T('跑通了') : T('命令返回了错误')) +
+            T('· 退出码 {code} · {ms} 毫秒', { code: data.returncode, ms: data.duration_ms }) + '</div>' +
+            (body || '<div class="test-empty">' + T('命令跑完了，没有输出。') + '</div>');
     }
 
     // ------------------------------------------------------------ 选中 / 新建 / 删除
@@ -768,7 +790,7 @@
     function blankItem() {
         return {
             action_id: newId(),
-            title: '新指令',
+            title: T('新指令'),
             subtitle: '',
             icon: 'zap',
             accent: 'blue',
@@ -794,7 +816,14 @@
     function deleteItem() {
         const item = current();
         if (!item) return;
-        if (!window.confirm('删除「' + (item.title || '未命名') + '」？手机上的这张卡片会一起消失。')) return;
+        if (
+            !window.confirm(
+                T('删除「{name}」？手机上的这张卡片会一起消失。', {
+                    name: item.title || T('未命名'),
+                })
+            )
+        )
+            return;
         state.items = state.items.filter((entry) => entry.action_id !== item.action_id);
         state.selectedId = state.items.length ? state.items[0].action_id : null;
         markDirty(true);
@@ -808,7 +837,7 @@
     function sanitize(item) {
         const out = {
             action_id: item.action_id,
-            title: (item.title || '').trim() || '未命名',
+            title: (item.title || '').trim() || T('未命名'),
             subtitle: (item.subtitle || '').trim(),
             icon: item.icon || 'circle',
             accent: tone(item),
@@ -817,7 +846,8 @@
             require_confirm: !!item.require_confirm,
         };
         if (item.require_confirm) {
-            out.confirm_msg = (item.confirm_msg || '').trim() || ('确定要执行「' + out.title + '」吗？');
+            out.confirm_msg =
+                (item.confirm_msg || '').trim() || T('确定要执行「{name}」吗？', { name: out.title });
         }
         if (item._handler) out._handler = item._handler;
 
@@ -848,24 +878,24 @@
         for (const item of state.items) {
             if (!(item.title || '').trim()) {
                 select(item.action_id);
-                toast('有一条指令还没有标题');
+                toast(T('有一条指令还没有标题'));
                 return false;
             }
             if (item._handler) continue;
             if (item.type === 'toggle') {
                 if (!(item._exec_on || '').trim() && !(item._exec_off || '').trim()) {
                     select(item.action_id);
-                    toast('「' + item.title + '」还没写命令');
+                    toast(T('「{name}」还没写命令', { name: item.title }));
                     return false;
                 }
             } else if (!(item._exec || '').trim()) {
                 select(item.action_id);
-                toast('「' + item.title + '」还没写命令');
+                toast(T('「{name}」还没写命令', { name: item.title }));
                 return false;
             }
             if (item.type === 'slider' && num(item.max, 100) <= num(item.min, 0)) {
                 select(item.action_id);
-                toast('「' + item.title + '」的最大值要比最小值大');
+                toast(T('「{name}」的最大值要比最小值大', { name: item.title }));
                 return false;
             }
         }
@@ -893,11 +923,11 @@
             renderList();
             renderForm();
             renderPreview();
-            toast('已保存，手机上会立刻换成新的');
+            toast(T('已保存，手机上会立刻换成新的'));
             return true;
         } catch (error) {
             markDirty(true);
-            toast('保存失败：' + (error.message || error));
+            toast(T('保存失败：{error}', { error: error.message || error }));
             return false;
         } finally {
             button.disabled = !state.dirty;
@@ -940,15 +970,15 @@
         delete payload._handler;
         try {
             await copyText(JSON.stringify(payload, null, 2));
-            toast('已复制「' + (item.title || '未命名') + '」，粘到命令社区就行');
+            toast(T('已复制「{name}」，粘到命令社区就行', { name: item.title || T('未命名') }));
         } catch (error) {
-            toast('复制失败，浏览器不让写剪贴板');
+            toast(T('复制失败，浏览器不让写剪贴板'));
         }
     }
 
     function openCommunity() {
         if (!state.communityUrl) {
-            toast('还没有配社区地址');
+            toast(T('还没有配社区地址'));
             return;
         }
         window.open(state.communityUrl, '_blank', 'noopener');
@@ -957,7 +987,7 @@
     /** 社区里贴过来的东西五花八门：代码块包着、''' 包着、行尾带逗号、一条或多条。 */
     function readImportText(text) {
         let raw = String(text || '').trim();
-        if (!raw) throw new Error('还没有粘内容');
+        if (!raw) throw new Error(T('还没有粘内容'));
         raw = raw.replace(/^```[a-zA-Z]*\s*/, '').replace(/```$/, '').trim();
         if (raw.startsWith("'''") && raw.endsWith("'''")) raw = raw.slice(3, -3).trim();
         if (raw.endsWith(',')) raw = raw.slice(0, -1).trim();
@@ -1022,13 +1052,13 @@
         try {
             rows = readImportText($('import-text').value);
         } catch (error) {
-            showImportError('这段内容不是有效的 JSON，检查一下是不是复制完整了');
+            showImportError(T('这段内容不是有效的 JSON，检查一下是不是复制完整了'));
             return;
         }
 
         const items = rows.map(importedItem).filter(Boolean);
         if (!items.length) {
-            showImportError('这段内容里没有能用的指令');
+            showImportError(T('这段内容里没有能用的指令'));
             return;
         }
 
@@ -1041,22 +1071,27 @@
         closeImport();
 
         if (!(await save())) return;
-        toast(items.length === rows.length
-            ? '已导入 ' + items.length + ' 条，手机上已经能用'
-            : '已导入 ' + items.length + ' 条，另有 ' + (rows.length - items.length) + ' 条认不出来');
+        toast(
+            items.length === rows.length
+                ? T('已导入 {ok} 条，手机上已经能用', { ok: items.length })
+                : T('已导入 {ok} 条，另有 {bad} 条认不出来', {
+                      ok: items.length,
+                      bad: rows.length - items.length,
+                  })
+        );
     }
 
     async function pasteClipboard() {
         try {
             const text = await navigator.clipboard.readText();
             if (!text || !text.trim()) {
-                toast('剪贴板是空的');
+                toast(T('剪贴板是空的'));
                 return;
             }
             $('import-text').value = text;
             $('import-error').classList.add('hidden');
         } catch (error) {
-            toast('读不到剪贴板，在输入框里按 Ctrl+V');
+            toast(T('读不到剪贴板，在输入框里按 Ctrl+V'));
         }
     }
 
@@ -1132,7 +1167,7 @@
         });
 
         if (!matched) {
-            root.innerHTML = '<div class="empty">没有叫这个名字的图标</div>';
+            root.innerHTML = '<div class="empty">' + T('没有叫这个名字的图标') + '</div>';
         }
     }
 
@@ -1445,12 +1480,12 @@
         delete button.dataset.armed;
         button.classList.remove('armed');
         button.disabled = false;
-        button.textContent = '移除';
+        button.textContent = T('移除');
     }
 
     async function removeDevice(button, device) {
         button.disabled = true;
-        button.textContent = '移除中…';
+        button.textContent = T('移除中…');
         try {
             const response = await fetch(API.devices + '/' + encodeURIComponent(device.device_id), {
                 method: 'DELETE',
@@ -1459,10 +1494,10 @@
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.detail || 'HTTP ' + response.status);
             renderDevices(data.devices || []);
-            toast('已移除「' + device.name + '」');
+            toast(T('已移除「{name}」', { name: device.name }));
         } catch (error) {
             disarm(button);
-            toast('移除失败：' + (error.message || error));
+            toast(T('移除失败：{error}', { error: error.message || error }));
         }
     }
 
@@ -1474,7 +1509,7 @@
         }
         button.dataset.armed = '1';
         button.classList.add('armed');
-        button.textContent = '确定移除';
+        button.textContent = T('确定移除');
         button.armTimer = setTimeout(() => disarm(button), 3000);
     }
 
@@ -1482,7 +1517,7 @@
         const list = $('device-list');
         list.innerHTML = '';
         if (!devices.length) {
-            list.innerHTML = '<div class="empty">还没有手机配对过</div>';
+            list.innerHTML = '<div class="empty">' + T('还没有手机配对过') + '</div>';
             return;
         }
 
@@ -1494,13 +1529,13 @@
                 '<div class="device-info">' +
                 '<div class="device-name"></div>' +
                 '<div class="device-meta">' +
-                esc(seen ? '最近连接 ' + seen : '还没有连过') +
+                esc(seen ? T('最近连接 {time}', { time: seen }) : T('还没有连过')) +
                 '</div></div>' +
                 '<span class="device-badge' + (device.online ? ' online' : '') + '">' +
-                (device.online ? '在线' : '离线') +
+                (device.online ? T('在线') : T('离线')) +
                 '</span>' +
-                '<button class="device-remove" type="button">移除</button>';
-            row.querySelector('.device-name').textContent = device.name || '未命名设备';
+                '<button class="device-remove" type="button">' + T('移除') + '</button>';
+            row.querySelector('.device-name').textContent = device.name || T('未命名设备');
             row.querySelector('.device-remove').addEventListener('click', (event) => {
                 onRemoveClick(event.currentTarget, device);
             });
@@ -1510,7 +1545,7 @@
 
     async function openDevices() {
         $('devices-modal').classList.remove('hidden');
-        $('device-list').innerHTML = '<div class="empty">正在读取…</div>';
+        $('device-list').innerHTML = '<div class="empty">' + T('正在读取…') + '</div>';
         try {
             const response = await fetch(API.devices);
             const data = await response.json().catch(() => ({}));
@@ -1518,7 +1553,9 @@
             renderDevices(data.devices || []);
         } catch (error) {
             $('device-list').innerHTML =
-                '<div class="empty">读取设备列表失败：' + esc(error.message || error) + '</div>';
+                '<div class="empty">' +
+                T('读取设备列表失败：{error}', { error: error.message || error }) +
+                '</div>';
         }
     }
 
@@ -1540,7 +1577,7 @@
     // ------------------------------------------------------------ 设备名
 
     function showName(text) {
-        $('brand-name').textContent = text || '本机';
+        $('brand-name').textContent = text || T('本机');
     }
 
     async function saveName(name) {
@@ -1564,10 +1601,10 @@
             state.serverName = data.name;
             showName(data.name);
             renderPreview();
-            toast('设备名改成「' + data.name + '」');
+            toast(T('设备名改成「{name}」', { name: data.name }));
         } catch (error) {
             showName(previous);
-            toast('改名失败：' + (error.message || error));
+            toast(T('改名失败：{error}', { error: error.message || error }));
         }
     }
 
@@ -1628,9 +1665,9 @@
             state.communityUrl = data.community_url || '';
             state.selectedId = state.items.length ? state.items[0].action_id : null;
             showName(state.serverName);
-            $('brand-port').textContent = '端口 ' + data.port;
+            $('brand-port').textContent = T('端口 {port}', { port: data.port });
         } catch (error) {
-            showName('读取配置失败');
+            showName(T('读取配置失败'));
             $('brand-port').textContent = String(error.message || error);
         }
 

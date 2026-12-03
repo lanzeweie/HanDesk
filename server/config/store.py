@@ -278,6 +278,7 @@ def _default_identity() -> dict[str, Any]:
         "version": SERVER_VERSION,
         "created_at": _now_iso(),
         "port": DEFAULT_PORT,
+        "lang": "system",
     }
 
 
@@ -301,6 +302,11 @@ def save_identity(patch: dict[str, Any]) -> dict[str, Any]:
 def get_server_name() -> str:
     name = str(load_identity().get("name") or "").strip()
     return name or socket.gethostname() or "HanDeck"
+
+
+def get_language() -> str:
+    """界面语言偏好：system / zh / en。校验在 i18n 里做，这里只负责读写。"""
+    return str(load_identity().get("lang") or "system").strip().lower()
 
 
 def get_port() -> int:

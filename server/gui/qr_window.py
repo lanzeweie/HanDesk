@@ -18,6 +18,8 @@ from auth.pairing import PairingSession
 from gui import theme
 from gui.dialogs import BaseFrame, RoundedPanel
 
+import i18n
+
 logger = logging.getLogger(__name__)
 
 # 以下都是逻辑像素，实际尺寸经 theme.dp() 按当前屏幕 DPI 换算。
@@ -156,7 +158,7 @@ class PairingWindow(BaseFrame):
         height = _QR_WINDOW_HEIGHT if is_qr else _PIN_WINDOW_HEIGHT
         super().__init__(
             parent,
-            "HanDeck · 添加手机" if is_qr else "HanDeck · 6 位口令",
+            i18n.t("HanDeck · 添加手机") if is_qr else i18n.t("HanDeck · 6 位口令"),
             (_WINDOW_WIDTH, height),
             resizable=False,
             background=theme.SURFACE,
@@ -210,7 +212,7 @@ class PairingWindow(BaseFrame):
     def _build_qr_content(
         self, panel: wx.Panel, root: wx.BoxSizer, pad: int
     ) -> None:
-        heading = wx.StaticText(panel, label="用手机相机扫这张码")
+        heading = wx.StaticText(panel, label=i18n.t("用手机相机扫这张码"))
         theme.style_text(
             heading, size=15, colour=theme.TEXT, bold=True, background=theme.SURFACE
         )
@@ -218,7 +220,7 @@ class PairingWindow(BaseFrame):
 
         subtitle = wx.StaticText(
             panel,
-            label="手机上点「添加电脑」，把这个码扫进去就行",
+            label=i18n.t("手机上点「添加电脑」，把这个码扫进去就行"),
             style=wx.ALIGN_CENTER_HORIZONTAL,
         )
         theme.style_text(
@@ -254,7 +256,7 @@ class PairingWindow(BaseFrame):
             card_inner.Add(bitmap, 0, wx.ALL, theme.dp(self, _QR_CARD_PADDING))
         except Exception:
             logger.exception("生成二维码失败")
-            error = wx.StaticText(card, label="二维码生成失败，请查看日志")
+            error = wx.StaticText(card, label=i18n.t("二维码生成失败，请查看日志"))
             theme.style_text(error, size=9.5, colour=theme.DANGER, background=theme.BG)
             card_inner.Add(error, 0, wx.ALL, theme.dp(self, _QR_CARD_PADDING))
 
@@ -269,7 +271,7 @@ class PairingWindow(BaseFrame):
     def _build_pin_content(
         self, panel: wx.Panel, root: wx.BoxSizer, pad: int
     ) -> None:
-        heading = wx.StaticText(panel, label="在手机上输入这 6 位数字")
+        heading = wx.StaticText(panel, label=i18n.t("在手机上输入这 6 位数字"))
         theme.style_text(
             heading, size=15, colour=theme.TEXT, bold=True, background=theme.SURFACE
         )
@@ -303,7 +305,7 @@ class PairingWindow(BaseFrame):
 
         explain = wx.StaticText(
             panel,
-            label="手机和电脑在同一个 Wi-Fi 下，输错 3 次这张口令就作废",
+            label=i18n.t("手机和电脑在同一个 Wi-Fi 下，输错 3 次这张口令就作废"),
             style=wx.ALIGN_CENTER_HORIZONTAL,
         )
         theme.style_text(
@@ -320,9 +322,12 @@ class PairingWindow(BaseFrame):
     # ------------------------------------------------------------------ #
 
     def _refresh_countdown(self) -> None:
-        label = "这张码" if self.session.method == "qr" else "这串口令"
         remaining = self.session.remaining
-        self._pill.SetText(f"{label} {remaining} 秒后失效")
+        if self.session.method == "qr":
+            text = i18n.t("这张码 {seconds} 秒后失效", seconds=remaining)
+        else:
+            text = i18n.t("这串口令 {seconds} 秒后失效", seconds=remaining)
+        self._pill.SetText(text)
         self._bar.SetFraction(remaining / self._total_seconds)
         self.Layout()
 

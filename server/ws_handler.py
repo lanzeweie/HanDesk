@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 import receipts
+import i18n
 from auth import hmac_guard, pairing
 from config import store
 from control import brightness, clipboard, hid, media, process, volume
@@ -225,15 +226,15 @@ async def _telemetry_async() -> dict:
 def _import_handler(dotted: str):
     """只允许 `control.*` 下的内置驱动函数，杜绝配置里写出任意导入。"""
     if not dotted.startswith(_HANDLER_MODULE_PREFIX) or ".." in dotted:
-        raise ActionExecutionError(f"非法 handler: {dotted}")
+        raise ActionExecutionError(i18n.t("非法 handler：{name}", name=dotted))
     module_name, _, func_name = dotted.rpartition(".")
     try:
         module = importlib.import_module(module_name)
     except ImportError as exc:
-        raise ActionExecutionError(f"handler 模块不存在: {module_name}") from exc
+        raise ActionExecutionError(i18n.t("handler 模块不存在：{name}", name=module_name)) from exc
     func = getattr(module, func_name, None)
     if not callable(func):
-        raise ActionExecutionError(f"handler 未实现: {dotted}")
+        raise ActionExecutionError(i18n.t("handler 未实现：{name}", name=dotted))
     return func
 
 
@@ -250,7 +251,7 @@ def _render_command(command: str, value) -> str:
     elif isinstance(value, (int, float)):
         rendered = str(value)
     else:
-        raise ActionExecutionError("命令模板需要数值参数，但收到的值与类型不符")
+        raise ActionExecutionError(i18n.t("命令模板需要数值参数，但收到的值与类型不符"))
     return command.replace("{value}", rendered)
 
 
@@ -444,7 +445,7 @@ async def _start_run(item: dict, command: str, shell_kind: str, hidden: bool, co
         if emit:
             await conn.send(_frame("ACTION_RECEIPT", run.to_payload()))
         raise _ActionFailure(
-            "exec_failed", f"命令无法启动：{exc}", code=CODE_ACTION_EXEC_FAILED
+            "exec_failed", i18n.t("命令无法启动：{error}", error=exc), code=CODE_ACTION_EXEC_FAILED
         ) from exc
 
     # 先登记再等：这期间手机按下「强制结束」要能按 run_id 找到它。
@@ -482,8 +483,14 @@ def _timeout_message(run: receipts.Run) -> str:
     后者是真的慢。只说「超时」，用户没法判断该改命令还是该等久一点。
     """
     if run.stopped == "idle":
-        return f"{IDLE_TIMEOUT_SECONDS} 秒没有任何输出，已经停掉"
-    return f"跑满 {WAIT_TIMEOUT_SECONDS} 秒还没结束，已经停掉"
+        return i18n.t("{seconds} 秒没有任何输出，已经停掉", seconds=IDLE_TIMEOUT_SECONDS)
+    return i18n.t("跑满 {seconds} 秒还没结束，已经停掉", seconds=WAIT_TIMEOUT_SECONDS)
+
+
+def _exit_code_message(run: receipts.Run, detail: str) -> str:
+    """非零退出的回执：退出码 + stderr 最后一行（有才带）。"""
+    message = i18n.t("命令返回码 {code}", code=run.exit_code)
+    return f"{message} — {detail}" if detail else message
 
 
 def _coerce_value(item: dict, raw_value):
@@ -491,7 +498,7 @@ def _coerce_value(item: dict, raw_value):
     item_type = item.get("type")
     if item_type == "slider":
         if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
-            raise ActionExecutionError("滑块动作需要数值")
+            raise ActionExecutionError(i18n.t("滑块动作需要数值"))
         minimum = item.get("min")
         maximum = item.get("max")
         value = float(raw_value)
@@ -502,7 +509,7 @@ def _coerce_value(item: dict, raw_value):
         return int(value) if float(value).is_integer() else value
     if item_type == "toggle":
         if not isinstance(raw_value, bool):
-            raise ActionExecutionError("开关动作需要布尔值")
+            raise ActionExecutionError(i18n.t("开关动作需要布尔值"))
         return raw_value
     return None
 
@@ -537,14 +544,14 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
     if item is None:
         raise _ActionFailure(
             "not_in_whitelist",
-            "动作不在白名单内",
+            i18n.t("动作不在白名单内"),
             code=CODE_ACTION_NOT_IN_WHITELIST,
         )
 
     if item.get("require_confirm") and payload.get("confirmed") is not True:
         raise _ActionFailure(
             "confirm_required",
-            "该动作需要二次确认",
+            i18n.t("该动作需要二次确认"),
             code=CODE_ACTION_CONFIRM_REQUIRED,
         )
 
@@ -560,10 +567,11 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
         if on_command or off_command:
             command = on_command if value is True else off_command
             if not command:
-                side = "打开" if value else "关闭"
                 raise _ActionFailure(
                     "no_backend",
-                    f"这个开关没写{side}时执行的命令",
+                    i18n.t("这个开关没写打开时执行的命令")
+                    if value
+                    else i18n.t("这个开关没写关闭时执行的命令"),
                     code=CODE_ACTION_EXEC_FAILED,
                 )
 
@@ -578,7 +586,7 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
             raise
         except Exception as exc:
             raise _ActionFailure(
-                "handler_failed", f"动作执行失败：{exc}", code=CODE_ACTION_EXEC_FAILED
+                "handler_failed", i18n.t("动作执行失败：{error}", error=exc), code=CODE_ACTION_EXEC_FAILED
             ) from exc
         if isinstance(result, bool) and item.get("type") == "toggle":
             value = result
@@ -618,7 +626,7 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
                     detail = _last_line(run.stderr)
                     raise _ActionFailure(
                         "exec_failed",
-                        f"命令返回码 {run.exit_code}{('：' + detail) if detail else ''}",
+                        _exit_code_message(run, detail),
                         code=CODE_ACTION_EXEC_FAILED,
                     )
         else:
@@ -628,7 +636,7 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
                     await asyncio.to_thread(process.launch_detached, rendered, shell_kind, hidden)
                 except OSError as exc:
                     raise _ActionFailure(
-                        "exec_failed", f"命令无法启动：{exc}", code=CODE_ACTION_EXEC_FAILED
+                        "exec_failed", i18n.t("命令无法启动：{error}", error=exc), code=CODE_ACTION_EXEC_FAILED
                     ) from exc
             else:
                 # 没勾回执的卡片也走流式执行：只有看得见输出，才谈得上「多久没动静」。
@@ -651,12 +659,12 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
                     detail = _last_line(run.stderr)
                     raise _ActionFailure(
                         "exec_failed",
-                        f"命令返回码 {run.exit_code}{('：' + detail) if detail else ''}",
+                        _exit_code_message(run, detail),
                         code=CODE_ACTION_EXEC_FAILED,
                     )
     else:
         raise _ActionFailure(
-            "no_backend", "该动作没有配置执行源", code=CODE_ACTION_EXEC_FAILED
+            "no_backend", i18n.t("该动作没有配置执行源"), code=CODE_ACTION_EXEC_FAILED
         )
 
     # toggle / slider 的真实值写回 orderlist，重连后状态不漂移。
@@ -898,7 +906,7 @@ async def _handle_pair_hello(conn: Connection, frame: dict) -> bool:
     """返回 True 表示连接已可继续使用。"""
     payload = frame.get("payload") or {}
     device_id = str(payload.get("device_id") or "").strip()
-    device_name = str(payload.get("device_name") or "").strip() or "未命名设备"
+    device_name = str(payload.get("device_name") or "").strip() or i18n.t("未命名设备")
 
     if not device_id:
         await conn.send(
@@ -993,7 +1001,7 @@ async def _handle_auth_response(conn: Connection, frame: dict) -> bool:
         return False
 
     conn.device_id = device_id
-    conn.device_name = str(device.get("name") or "未知设备")
+    conn.device_name = str(device.get("name") or i18n.t("未知设备"))
     conn.session_key = session_key
     conn.authenticated = True
     manager._register(conn)

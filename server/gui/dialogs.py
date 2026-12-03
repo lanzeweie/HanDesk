@@ -15,6 +15,8 @@ import wx
 from gui import theme
 from gui.icons import app_icon
 
+import i18n
+
 logger = logging.getLogger(__name__)
 
 KIND_INFO = "info"
@@ -369,8 +371,11 @@ class MessageDialog(wx.Dialog):
         *,
         title: str = "HanDeck",
         kind: str = KIND_INFO,
-        ok_label: str = "知道了",
+        ok_label: str | None = None,
     ) -> None:
+        # 默认按钮文字必须在这里取，不能写成默认参数：默认参数在导入时求值，
+        # 之后切语言就不生效了。
+        ok_label = ok_label or i18n.t("知道了")
         super().__init__(parent, title=title, style=wx.DEFAULT_DIALOG_STYLE)
         theme.style_window(self)
         theme.apply_caption_colours(self, background=theme.BG)
@@ -460,7 +465,7 @@ def show_info(
     message: str,
     *,
     title: str = "HanDeck",
-    ok_label: str = "知道了",
+    ok_label: str | None = None,
     parent: wx.Window | None = None,
 ) -> int:
     return _present(
@@ -472,7 +477,7 @@ def show_warning(
     message: str,
     *,
     title: str = "HanDeck",
-    ok_label: str = "知道了",
+    ok_label: str | None = None,
     parent: wx.Window | None = None,
 ) -> int:
     return _present(
@@ -484,7 +489,7 @@ def show_error(
     message: str,
     *,
     title: str = "HanDeck",
-    ok_label: str = "知道了",
+    ok_label: str | None = None,
     parent: wx.Window | None = None,
 ) -> int:
     return _present(

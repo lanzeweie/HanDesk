@@ -14,10 +14,12 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 
 from config import store
 from control import process
+
+import i18n
 
 router = APIRouter(prefix="/editor")
 
@@ -55,13 +57,13 @@ def _require_local(request: Request) -> None:
     # 第一层：对端地址必须是回环。
     host = getattr(getattr(request, "client", None), "host", "") or ""
     if host not in _LOCAL_HOSTS:
-        raise HTTPException(status_code=403, detail="编辑器只允许在本机打开")
+        raise HTTPException(status_code=403, detail=i18n.t("编辑器只允许在本机打开"))
     # 第二层：Host 头也必须是本机名字。DNS rebinding 让恶意域名解析到 127.0.0.1，
     # 对端地址那层照样过关，只有 Host 头还露着那个域名——这一层就是拦它的。
     raw_host = request.headers.get("host") or ""
     if _host_only(raw_host).lower() not in _LOCAL_HOST_NAMES:
         logger.warning("拒绝编辑器请求：Host 头不是本机（%s）", raw_host or "缺失")
-        raise HTTPException(status_code=403, detail="编辑器只允许在本机打开")
+        raise HTTPException(status_code=403, detail=i18n.t("编辑器只允许在本机打开"))
 
 
 # --------------------------------------------------------------------------- #
@@ -71,9 +73,14 @@ def _require_local(request: Request) -> None:
 
 @router.get("")
 @router.get("/")
-async def editor_page(request: Request) -> FileResponse:
+async def editor_page(request: Request) -> HTMLResponse:
     _require_local(request)
-    return FileResponse(_STATIC_DIR / "index.html", media_type="text/html")
+    html = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    # 语言在服务端定好再吐出去：编辑器的 i18n.js 读 <html data-lang> 做首帧上色，
+    # 不会先闪一屏中文。编辑器是纯静态文件，这里只替换一次根标签。
+    tag = f'<html lang="{"en" if i18n.is_english() else "zh-CN"}" data-lang="{i18n.current()}">'
+    html = html.replace('<html lang="zh-CN">', tag, 1)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/assets/{name}")
@@ -107,6 +114,7 @@ async def get_state(request: Request) -> dict:
         "port": store.get_port(),
         "version": store.SERVER_VERSION,
         "community_url": store.get_community_url(),
+        "lang": i18n.current(),
         "items": store.load_orderlist(),
     }
 
@@ -115,17 +123,17 @@ async def get_state(request: Request) -> dict:
 async def put_orderlist(request: Request) -> dict:
     _require_local(request)
     if request.headers.get(_EDITOR_HEADER) != "1":
-        raise HTTPException(status_code=403, detail="缺少编辑器请求头")
+        raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
     body = await request.json()
     items = body.get("items") if isinstance(body, dict) else None
     if not isinstance(items, list):
-        raise HTTPException(status_code=400, detail="items 必须是数组")
+        raise HTTPException(status_code=400, detail=i18n.t("items 必须是数组"))
     if len(items) > 200:
-        raise HTTPException(status_code=400, detail="动作数量过多")
+        raise HTTPException(status_code=400, detail=i18n.t("动作数量过多"))
 
     if not store.save_orderlist(items):
-        raise HTTPException(status_code=500, detail="写入 orderlist.json 失败")
+        raise HTTPException(status_code=500, detail=i18n.t("写入 orderlist.json 失败"))
 
     # 让手机立刻拿到新卡片（watchdog 也会触发一次，重复推送无害）。
     try:
@@ -158,7 +166,7 @@ def _device_rows() -> list[dict]:
         rows.append(
             {
                 "device_id": device_id,
-                "name": str(device.get("name") or "未命名设备"),
+                "name": str(device.get("name") or i18n.t("未命名设备")),
                 "paired_at": str(device.get("paired_at") or ""),
                 "last_seen": str(device.get("last_seen") or ""),
                 "online": device_id in online,
@@ -177,10 +185,10 @@ async def get_devices(request: Request) -> dict:
 async def delete_device(device_id: str, request: Request) -> dict:
     _require_local(request)
     if request.headers.get(_EDITOR_HEADER) != "1":
-        raise HTTPException(status_code=403, detail="缺少编辑器请求头")
+        raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
     if not store.remove_device(device_id):
-        raise HTTPException(status_code=404, detail="这台设备已经不在名单里")
+        raise HTTPException(status_code=404, detail=i18n.t("这台设备已经不在名单里"))
 
     logger.info("解除配对: %s", device_id)
     # 在线的连接要立刻断开，手机那边会收到 AUTH_FAIL 1004 并提示重新配对。
@@ -222,15 +230,15 @@ def _reannounce_mdns() -> None:
 async def put_identity(request: Request) -> dict:
     _require_local(request)
     if request.headers.get(_EDITOR_HEADER) != "1":
-        raise HTTPException(status_code=403, detail="缺少编辑器请求头")
+        raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
     body = await request.json()
     body = body if isinstance(body, dict) else {}
     name = " ".join(str(body.get("name") or "").split())
     if not name:
-        raise HTTPException(status_code=400, detail="名字不能空着")
+        raise HTTPException(status_code=400, detail=i18n.t("名字不能空着"))
     if len(name) > 24:
-        raise HTTPException(status_code=400, detail="名字最多 24 个字")
+        raise HTTPException(status_code=400, detail=i18n.t("名字最多 24 个字"))
 
     store.save_identity({"name": name})
     logger.info("设备名改为「%s」", name)
@@ -276,7 +284,9 @@ async def _stream_test(command: str, shell: str):
             creationflags=process.hidden_flags(True),
         )
     except OSError as exc:
-        yield _line({"done": True, "started": False, "message": f"命令启动不了：{exc}"})
+        yield _line(
+            {"done": True, "started": False, "message": i18n.t("命令启动不了：{error}", error=exc)}
+        )
         return
 
     _TEST_RUNS[run_id] = proc
@@ -337,16 +347,16 @@ async def _stream_test(command: str, shell: str):
 async def test_command(request: Request) -> StreamingResponse:
     _require_local(request)
     if request.headers.get(_EDITOR_HEADER) != "1":
-        raise HTTPException(status_code=403, detail="缺少编辑器请求头")
+        raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
     body = await request.json()
     body = body if isinstance(body, dict) else {}
     command = str(body.get("command") or "").strip()
     shell = "powershell" if body.get("shell") == "powershell" else "cmd"
     if not command:
-        raise HTTPException(status_code=400, detail="命令是空的")
+        raise HTTPException(status_code=400, detail=i18n.t("命令是空的"))
     if len(command) > 4000:
-        raise HTTPException(status_code=400, detail="命令太长，拆成一条脚本更稳")
+        raise HTTPException(status_code=400, detail=i18n.t("命令太长，拆成一条脚本更稳"))
 
     logger.info("编辑器测试命令（%s）：%s", shell, command)
     return StreamingResponse(
@@ -360,7 +370,7 @@ async def test_command(request: Request) -> StreamingResponse:
 async def stop_test(request: Request) -> dict:
     _require_local(request)
     if request.headers.get(_EDITOR_HEADER) != "1":
-        raise HTTPException(status_code=403, detail="缺少编辑器请求头")
+        raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
     body = await request.json()
     body = body if isinstance(body, dict) else {}
