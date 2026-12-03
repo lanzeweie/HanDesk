@@ -85,47 +85,56 @@ _VIRTUAL_ADAPTER_HINTS = (
     "tun",
 )
 
+# 首次启动（或 orderlist.json 损坏）时写进手机的默认卡片：新装用户开箱就有锁屏、
+# 睡眠、关机三张卡可用，不是一页空白。之后用户怎么删改都归编辑器管，这里不再插手。
 DEFAULT_ORDERLIST: list[dict[str, Any]] = [
     {
         "action_id": "sys_lock_screen",
         "title": "一键锁屏",
         "subtitle": "离开座位快速锁定",
         "icon": "lock",
-        "type": "button",
         "accent": "blue",
-        "require_confirm": False,
+        "type": "button",
+        "span": 1,
+        "require_confirm": True,
+        "confirm_msg": "确定要执行「一键锁屏」吗？",
         "_exec": "rundll32.exe user32.dll,LockWorkStation",
         "_shell": "cmd",
         "_wait": False,
         "_hidden": True,
+        "_receipt": False,
     },
     {
         "action_id": "sys_sleep",
         "title": "电脑睡眠",
         "subtitle": "低功耗挂起快速唤醒",
         "icon": "moon",
+        "accent": "red",
         "type": "button",
-        "accent": "orange",
+        "span": 1,
         "require_confirm": True,
         "confirm_msg": "确定要让电脑进入睡眠状态吗？",
         "_exec": "rundll32.exe powrprof.dll,SetSuspendState 0,1,0",
         "_shell": "cmd",
         "_wait": False,
         "_hidden": True,
+        "_receipt": False,
     },
     {
         "action_id": "sys_shutdown",
         "title": "安全关机",
         "subtitle": "关闭远程主机电源",
         "icon": "power",
-        "type": "button",
         "accent": "red",
+        "type": "button",
+        "span": 1,
         "require_confirm": True,
         "confirm_msg": "确定要关闭电脑吗？请确保重要文档已保存。",
         "_exec": "shutdown /s /t 10",
         "_shell": "cmd",
         "_wait": True,
         "_hidden": True,
+        "_receipt": False,
     },
     {
         "action_id": "task_manager",
@@ -134,11 +143,13 @@ DEFAULT_ORDERLIST: list[dict[str, Any]] = [
         "icon": "activity",
         "type": "button",
         "accent": "blue",
+        "span": 1,
         "require_confirm": False,
         "_exec": "taskmgr.exe",
         "_shell": "cmd",
         "_wait": False,
         "_hidden": True,
+        "_receipt": False,
     },
 ]
 
@@ -542,6 +553,8 @@ def init() -> None:
     if not os.path.exists(DEVICES_PATH):
         write_json(DEVICES_PATH, {"devices": []})
         logger.info("已创建默认 %s", DEVICES_PATH)
-    if not os.path.exists(ORDERLIST_PATH):
+    # 缺失、内容不是数组、或解析失败都补一份默认卡片——新装的第一眼就得有锁屏/
+    # 睡眠/关机，不能是空页。合法但空的数组（用户自己把卡片删光了）保持原样。
+    if not isinstance(read_json(ORDERLIST_PATH, None), list):
         write_json(ORDERLIST_PATH, DEFAULT_ORDERLIST)
         logger.info("已创建默认 %s", ORDERLIST_PATH)
