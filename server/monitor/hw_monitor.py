@@ -5,6 +5,9 @@
 
 媒体信息用 5 秒轮询而不是 SMTC 事件订阅：WinRT 的事件回调落在非 asyncio
 线程上，为了一个 5 秒粒度的展示去搭一套跨线程事件桥不划算。
+
+遥测（CPU / 内存 / GPU / 温度）单独 2 秒一轮：5 秒对状态条太钝，而它读的是
+几毫秒就完事的系统计数器，频率高一点不心疼。
 """
 
 from __future__ import annotations
@@ -13,15 +16,24 @@ import asyncio
 import logging
 from typing import Any
 
+import telemetry
 from control import brightness, media, volume
 
 logger = logging.getLogger(__name__)
 
 POLL_INTERVAL_SECONDS = 5.0
+TELEMETRY_INTERVAL_SECONDS = 2.0
+
+# 遥测的变化阈值：占用差这么多才推，温度差这么多才推。
+# 2 秒一轮若每次都推，手机上就是一条不断跳动的无用流量。
+TELEMETRY_USAGE_DELTA = 1.0
+TELEMETRY_TEMP_DELTA = 2.0
 
 _task: asyncio.Task | None = None
+_telemetry_task: asyncio.Task | None = None
 _last_hw: dict[str, Any] = {}
 _last_media: dict[str, Any] = {}
+_last_telemetry: dict[str, Any] = {}
 
 
 def _phone_online() -> bool:
@@ -55,6 +67,45 @@ def _differs(new_state: dict, old_state: dict) -> bool:
         if old_state.get(key) != value:
             return True
     return False
+
+
+def _telemetry_changed(new_state: dict, old_state: dict) -> bool:
+    """遥测要按阈值比，不是按等值比。
+
+    占用差 1% 以内、温度差 2°C 以内都当作没变——否则每 2 秒一条推送，
+    数字在手机上跳来跳去，看着像坏了。
+    """
+    for key in ("cpu", "mem", "gpu"):
+        new_value = new_state.get(key)
+        old_value = old_state.get(key)
+        if new_value is None and old_value is None:
+            continue
+        if new_value is None or old_value is None:
+            return True
+        if abs(float(new_value) - float(old_value)) >= TELEMETRY_USAGE_DELTA:
+            return True
+    for key in ("gpu_temp", "cpu_temp"):
+        new_value = new_state.get(key)
+        old_value = old_state.get(key)
+        if new_value is None and old_value is None:
+            continue
+        if new_value is None or old_value is None:
+            return True
+        if abs(int(new_value) - int(old_value)) >= TELEMETRY_TEMP_DELTA:
+            return True
+    return False
+
+
+async def _poll_telemetry_once() -> None:
+    from ws_handler import push_event
+
+    global _last_telemetry
+
+    state = await asyncio.to_thread(telemetry.snapshot)
+    if not _telemetry_changed(state, _last_telemetry):
+        return
+    _last_telemetry = dict(state)
+    push_event("TELEMETRY_UPDATED", state)
 
 
 async def _poll_once() -> None:
@@ -98,16 +149,40 @@ async def run_forever(interval: float = POLL_INTERVAL_SECONDS) -> None:
             logger.exception("硬件状态轮询异常，继续下一轮")
 
 
-def start(loop: asyncio.AbstractEventLoop, interval: float = POLL_INTERVAL_SECONDS) -> None:
+async def run_telemetry_forever(interval: float = TELEMETRY_INTERVAL_SECONDS) -> None:
+    """遥测单独一轮：节律比硬件状态快，也不该被硬件轮询的异常带偏。"""
+    logger.info("遥测轮询已启动（%ss）", interval)
+    while True:
+        try:
+            await asyncio.sleep(interval)
+            await _poll_telemetry_once()
+        except asyncio.CancelledError:
+            logger.info("遥测轮询已停止")
+            raise
+        except Exception:
+            logger.exception("遥测轮询异常，继续下一轮")
+
+
+def start(
+    loop: asyncio.AbstractEventLoop,
+    interval: float = POLL_INTERVAL_SECONDS,
+    telemetry_interval: float = TELEMETRY_INTERVAL_SECONDS,
+) -> None:
     """在已运行的事件循环里起轮询任务（由 main.py 的 lifespan 调用）。"""
-    global _task
-    if _task is not None and not _task.done():
-        return
-    _task = loop.create_task(run_forever(interval), name="handeck-hw-monitor")
+    global _task, _telemetry_task
+    if _task is None or _task.done():
+        _task = loop.create_task(run_forever(interval), name="handeck-hw-monitor")
+    if _telemetry_task is None or _telemetry_task.done():
+        _telemetry_task = loop.create_task(
+            run_telemetry_forever(telemetry_interval), name="handeck-telemetry-monitor"
+        )
 
 
 def stop() -> None:
-    global _task
+    global _task, _telemetry_task
     if _task is not None and not _task.done():
         _task.cancel()
     _task = None
+    if _telemetry_task is not None and not _telemetry_task.done():
+        _telemetry_task.cancel()
+    _telemetry_task = None

@@ -210,6 +210,13 @@ async def _hw_state_async() -> dict:
     return await asyncio.to_thread(_hw_state)
 
 
+async def _telemetry_async() -> dict:
+    """遥测快照：CPU / 内存 / GPU / 温度。"""
+    import telemetry
+
+    return await asyncio.to_thread(telemetry.snapshot)
+
+
 # --------------------------------------------------------------------------- #
 # orderlist 动作执行（白名单 + 内置 handler / 本地命令）
 # --------------------------------------------------------------------------- #
@@ -1010,6 +1017,11 @@ async def _handle_auth_response(conn: Connection, frame: dict) -> bool:
         await conn.send(_frame("MEDIA_UPDATED", await media.get_media_info()))
     except Exception as exc:
         logger.debug("推送媒体状态失败: %s", exc)
+    # 遥测同理：刚连上就先把当前值推过去，手机状态条不用空着等下一个变化。
+    try:
+        await conn.send(_frame("TELEMETRY_UPDATED", await _telemetry_async()))
+    except Exception as exc:
+        logger.debug("推送遥测状态失败: %s", exc)
     return True
 
 
