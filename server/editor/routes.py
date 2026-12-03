@@ -20,16 +20,15 @@ from config import store
 from control import process
 
 import i18n
+import netguard
 
 router = APIRouter(prefix="/editor")
 
 logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
-_LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"}
-# Host 头里允许出现的本机名字（已剥掉端口）。
-_LOCAL_HOST_NAMES = {"127.0.0.1", "localhost", "::1", "[::1]"}
 _EDITOR_HEADER = "x-handeck-editor"
+_LOCAL_ONLY = "编辑器只允许在本机打开"
 
 # 测试是给人边跑边看的，判断「卡住」的标准不是总时长，而是「多久没有新的输出」。
 # 编译、打包、拉取这类大命令可以跑几分钟，只要它一直在吐东西就一直让它跑。
@@ -39,31 +38,7 @@ TEST_MAX_SECONDS = 300   # 总时长上限，和手机端「等待完成」的 3
 _TEST_RUNS: dict[str, object] = {}
 
 
-def _host_only(value: str) -> str:
-    """剥掉 Host 头里的端口：`[::1]:5202` → `[::1]`，`127.0.0.1:5202` → `127.0.0.1`。
-
-    IPv6 的冒号关在方括号里，不能按「最后一个冒号」硬切；没写端口就原样返回。
-    """
-    value = (value or "").strip()
-    if value.startswith("["):
-        end = value.find("]")
-        return value[: end + 1] if end != -1 else value
-    if value.count(":") == 1:
-        return value.split(":", 1)[0]
-    return value
-
-
-def _require_local(request: Request) -> None:
-    # 第一层：对端地址必须是回环。
-    host = getattr(getattr(request, "client", None), "host", "") or ""
-    if host not in _LOCAL_HOSTS:
-        raise HTTPException(status_code=403, detail=i18n.t("编辑器只允许在本机打开"))
-    # 第二层：Host 头也必须是本机名字。DNS rebinding 让恶意域名解析到 127.0.0.1，
-    # 对端地址那层照样过关，只有 Host 头还露着那个域名——这一层就是拦它的。
-    raw_host = request.headers.get("host") or ""
-    if _host_only(raw_host).lower() not in _LOCAL_HOST_NAMES:
-        logger.warning("拒绝编辑器请求：Host 头不是本机（%s）", raw_host or "缺失")
-        raise HTTPException(status_code=403, detail=i18n.t("编辑器只允许在本机打开"))
+# 本机校验（回环 + Host 头）放在 netguard 里，指令社区导入用的是同一套边界。
 
 
 # --------------------------------------------------------------------------- #
@@ -74,7 +49,7 @@ def _require_local(request: Request) -> None:
 @router.get("")
 @router.get("/")
 async def editor_page(request: Request) -> HTMLResponse:
-    _require_local(request)
+    netguard.require_local(request, _LOCAL_ONLY)
     html = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
     # 语言在服务端定好再吐出去：编辑器的 i18n.js 读 <html data-lang> 做首帧上色，
     # 不会先闪一屏中文。编辑器是纯静态文件，这里只替换一次根标签。
@@ -85,7 +60,7 @@ async def editor_page(request: Request) -> HTMLResponse:
 
 @router.get("/assets/{name}")
 async def editor_asset(name: str, request: Request) -> FileResponse:
-    _require_local(request)
+    netguard.require_local(request, _LOCAL_ONLY)
     if "/" in name or "\\" in name or name.startswith("."):
         raise HTTPException(status_code=404, detail="Not found")
     path = _STATIC_DIR / name
@@ -108,7 +83,7 @@ async def editor_asset(name: str, request: Request) -> FileResponse:
 
 @router.get("/api/state")
 async def get_state(request: Request) -> dict:
-    _require_local(request)
+    netguard.require_local(request, _LOCAL_ONLY)
     return {
         "server_name": store.get_server_name(),
         "port": store.get_port(),
@@ -121,7 +96,7 @@ async def get_state(request: Request) -> dict:
 
 @router.put("/api/orderlist")
 async def put_orderlist(request: Request) -> dict:
-    _require_local(request)
+    netguard.require_local(request, _LOCAL_ONLY)
     if request.headers.get(_EDITOR_HEADER) != "1":
         raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
@@ -177,13 +152,13 @@ def _device_rows() -> list[dict]:
 
 @router.get("/api/devices")
 async def get_devices(request: Request) -> dict:
-    _require_local(request)
+    netguard.require_local(request, _LOCAL_ONLY)
     return {"devices": _device_rows()}
 
 
 @router.delete("/api/devices/{device_id}")
 async def delete_device(device_id: str, request: Request) -> dict:
-    _require_local(request)
+    netguard.require_local(request, _LOCAL_ONLY)
     if request.headers.get(_EDITOR_HEADER) != "1":
         raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
@@ -228,7 +203,7 @@ def _reannounce_mdns() -> None:
 
 @router.put("/api/identity")
 async def put_identity(request: Request) -> dict:
-    _require_local(request)
+    netguard.require_local(request, _LOCAL_ONLY)
     if request.headers.get(_EDITOR_HEADER) != "1":
         raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
@@ -345,7 +320,7 @@ async def _stream_test(command: str, shell: str):
 
 @router.post("/api/test")
 async def test_command(request: Request) -> StreamingResponse:
-    _require_local(request)
+    netguard.require_local(request, _LOCAL_ONLY)
     if request.headers.get(_EDITOR_HEADER) != "1":
         raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
@@ -368,7 +343,7 @@ async def test_command(request: Request) -> StreamingResponse:
 
 @router.post("/api/test/stop")
 async def stop_test(request: Request) -> dict:
-    _require_local(request)
+    netguard.require_local(request, _LOCAL_ONLY)
     if request.headers.get(_EDITOR_HEADER) != "1":
         raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 

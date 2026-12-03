@@ -28,6 +28,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from config import store
+from community import routes as community_routes
 from discovery.mdns import MDNSService
 from editor.routes import router as editor_router
 from monitor import hw_monitor
@@ -231,6 +232,7 @@ async def _lifespan(app: FastAPI):
 app = FastAPI(title="HanDeck", version=store.SERVER_VERSION, lifespan=_lifespan)
 app.include_router(ws_handler.router)
 app.include_router(editor_router)
+app.include_router(community_routes.router)
 
 
 # --------------------------------------------------------------------------- #
@@ -516,6 +518,8 @@ def main(argv: list[str] | None = None) -> int:
     tray = HanDeckTray(_runtime, on_exit=lambda: _perform_shutdown(lock, tray, wx_app))
     _gui_bridge.tray = tray
     _gui_bridge.app = wx_app
+    # 社区一键导入要问过用户才落盘；headless 不注册，按同意处理。
+    community_routes.set_confirm_hook(_confirm_import)
 
     logger.info("托盘已就绪：%s（ws://%s:%s/ws）", store.get_server_name(), ip, target_port)
     threading.Thread(
@@ -559,6 +563,17 @@ def _notify_pairing_success(device_id: str, device_name: str) -> None:
     tray = _gui_bridge.tray
     if tray is not None:
         tray.notify_pairing(device_id, device_name)
+
+
+def _confirm_import(payload: dict) -> str:
+    """社区导入的确认窗：asyncio 线程 → GUI 线程，阻塞到用户点完按钮。
+
+    headless 不注册这个钩子，社区那边会按同意处理（不然 `--headless` 联调时
+    这个接口没法用）。
+    """
+    from gui.import_dialog import ask
+
+    return ask(payload)
 
 
 if __name__ == "__main__":

@@ -548,7 +548,12 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
             code=CODE_ACTION_NOT_IN_WHITELIST,
         )
 
-    if item.get("require_confirm") and payload.get("confirmed") is not True:
+    # 手机端只在按钮卡上弹确认；开关和滑块不会补 confirmed，校验放它们过去。
+    if (
+        item.get("type", "button") == "button"
+        and item.get("require_confirm")
+        and payload.get("confirmed") is not True
+    ):
         raise _ActionFailure(
             "confirm_required",
             i18n.t("该动作需要二次确认"),

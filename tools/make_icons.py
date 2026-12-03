@@ -3,6 +3,7 @@
 源图（原图不动，只读）：
     服务端 / 编辑器   打包资源\\HanDesk-ico\\1024x1024.png                     (1024x1024，透明)
     客户端            打包资源\\HanDesk-cilent\\512x512透明.png                     (2048x2048，透明)
+    社区站            打包资源\\HanDesk-community\\2k.png                    (2048x2048，透明)
 
 输出（全部就地覆盖，没有中间目录）：
     打包资源\\HanDesk-ico\\handeck-*.png / handeck.ico          尺寸池
@@ -12,11 +13,13 @@
     HanDeck-client\\src-tauri\\icons\\                       Tauri 桌面打包图标集
     HanDeck-client\\src\\                                   浏览器/WebView favicon
     HanDeck-client\\src-tauri\\gen\\android\\...\\res\\       安卓启动器图标（gen 是生成目录）
+    handeck-commands-hub\\assets\\                          社区站 favicon / 品牌图标
 
 用法（在仓库根目录）：
-    .venv\\Scripts\\python.exe tools\\make_icons.py            # 两端都生成
+    .venv\\Scripts\\python.exe tools\\make_icons.py            # 全都生成
     .venv\\Scripts\\python.exe tools\\make_icons.py server     # 只生成服务端 / 编辑器
     .venv\\Scripts\\python.exe tools\\make_icons.py client     # 只生成客户端
+    .venv\\Scripts\\python.exe tools\\make_icons.py community  # 只生成社区站图标
 换了新原图就重跑对应那一条。
 """
 
@@ -37,16 +40,20 @@ CLIENT_DIR = RES / "HanDesk-cilent-ico"
 
 SERVER_SRC = RES / "HanDesk-ico" / "1024x1024.png"
 CLIENT_SRC = CLIENT_DIR / "512x512透明.png"
+COMMUNITY_SRC = RES / "HanDesk-community" / "2k.png"
 
 SERVER_ASSETS = ROOT / "server" / "assets"
 EDITOR_STATIC = ROOT / "server" / "editor" / "static"
 CLIENT_TAURI_ICONS = ROOT / "HanDeck-client" / "src-tauri" / "icons"
 CLIENT_WEB = ROOT / "HanDeck-client" / "src"
 ANDROID_RES = ROOT / "HanDeck-client" / "src-tauri" / "gen" / "android" / "app" / "src" / "main" / "res"
+HUB_ASSETS = ROOT / "handeck-commands-hub" / "assets"
 
 # Windows 托盘 / 资源管理器 / 安装包会挑的几档
 SERVER_PNGS = (16, 24, 32, 48, 64, 128, 256, 512)
 CLIENT_PNGS = (16, 24, 32, 48, 64, 128, 256, 512, 1024)
+# 社区站：浏览器标签 32/64、Windows 快捷方式 48、顶栏 2 倍图 128、分享预览 256、PWA 512
+COMMUNITY_PNGS = (32, 48, 64, 128, 256, 512)
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
 ICNS_SIZES = (("icp4", 16), ("icp5", 32), ("ic07", 128), ("ic08", 256), ("ic09", 512), ("ic10", 1024))
 
@@ -230,18 +237,34 @@ def build_client(art: Image.Image) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# 3. 社区站：打包资源\HanDesk-community
+# --------------------------------------------------------------------------- #
+
+
+def build_community(art: Image.Image) -> None:
+    """社区站是纯静态的，assets 目录原样发到 GitHub Pages，文件名跟着 index.html 走。"""
+    for size in COMMUNITY_PNGS:
+        png(art, HUB_ASSETS / f"handeck-icon-{size}.png", size)
+    ico(art, HUB_ASSETS / "favicon.ico", (16, 32, 48))
+    png(art, HUB_ASSETS / "apple-touch-icon.png", 180)
+    png(art, HUB_ASSETS / "brand-mark.png", 72)  # 顶栏 36px，2 倍图
+
+
+# --------------------------------------------------------------------------- #
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     target = args[0].lower() if args else "all"
-    if target not in ("all", "server", "client"):
-        raise SystemExit("用法：make_icons.py [all|server|client]")
+    if target not in ("all", "server", "client", "community"):
+        raise SystemExit("用法：make_icons.py [all|server|client|community]")
 
     if target in ("all", "server"):
         build_server(load(SERVER_SRC))
     if target in ("all", "client"):
         build_client(load(CLIENT_SRC))
+    if target in ("all", "community"):
+        build_community(load(COMMUNITY_SRC))
 
     print(f"生成 {len(written)} 个文件：")
     for path in written:

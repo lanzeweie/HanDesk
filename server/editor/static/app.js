@@ -29,13 +29,6 @@
         { id: 'red', name: T('红'), hex: '#ff3b30' },
     ];
 
-    // 预设色板：点一下就用，最后那个虚线块开系统调色板挑任意颜色。
-    const PRESETS = [
-        '#0d84ff', '#00b8d9', '#00b578', '#34c759',
-        '#ffcc00', '#ff9500', '#ff6900', '#ff3b30',
-        '#ff2d55', '#af52de', '#5856d6', '#8e8e93',
-    ];
-
     const ICON_LABEL = {};
     ICON_GROUPS.forEach((group) => {
         group.icons.forEach(([name, label]) => { ICON_LABEL[name] = label; });
@@ -322,7 +315,7 @@
         $('icon-preview').innerHTML = icon(item.icon);
         applyAccent(item);
 
-        renderAccents(item);
+        syncAccentPicker(item);
         paintSegmented('f-type', item.type || 'button');
         paintSegmented('f-width', item.span === 2 ? '2' : '1');
         renderExec(item);
@@ -337,22 +330,157 @@
         return 'rgba(' + r + ',' + g + ',' + b + ',0.1)';
     }
 
-    function renderAccents(item) {
-        const hex = accentHex(item);
-        const custom = isHex(tone(item)) && PRESETS.indexOf(hex) < 0;
+    // ------------------------------------------------------------ 颜色选择器
 
-        $('f-accent').innerHTML = PRESETS.map((color) => (
-            '<button type="button" class="swatch' + (color === hex ? ' active' : '') + '" ' +
-            'data-hex="' + color + '" style="--c:' + color + '" ' +
-            'aria-label="' + color + '" title="' + color + '"></button>'
-        )).join('') +
-            '<label class="swatch swatch-pick' + (custom ? ' active' : '') + '" id="f-color-tile" ' +
-            'style="--c:' + hex + '" title="' + T('自定义颜色') + '">' +
-            icon('plus') +
-            '<input type="color" id="f-color" value="' + hex + '" aria-label="' + T('选择颜色') + '" />' +
-            '</label>';
+    // 预设色板 + 自定义（色相 / 亮度）。表单只管 color-change，
+    // 回填走 picker.cp1.setColor(hex, { silent: true })。
+    function initColorPicker() {
+        const root = document.querySelector('[data-color-picker]');
+        if (!root) return;
 
-        $('f-color').value = hex;
+        const VIBRANT = ['#0D84FF', '#00B8D9', '#10B981', '#F59E0B', '#F97316', '#EF4444'];
+        const PASTEL = ['#93C5FD', '#6EE7B7', '#A7C4A0', '#FDE68A', '#FDBA74', '#C4B5FD'];
+        const CHECK = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></svg>';
+
+        const seg = root.querySelector('.cp1-seg');
+        const segBtns = Array.from(root.querySelectorAll('.cp1-seg-btn'));
+        const panels = Array.from(root.querySelectorAll('.cp1-panel'));
+        const dot = root.querySelector('.cp1-dot');
+        const hexInput = root.querySelector('.cp1-hex-input');
+        const hueRange = root.querySelector('.cp1-range-hue');
+        const lightRange = root.querySelector('.cp1-range-light');
+        const hueVal = root.querySelector('.cp1-hue-val');
+        const lightVal = root.querySelector('.cp1-light-val');
+        const copyBtn = root.querySelector('.cp1-copy-btn');
+        let current = '#0D84FF';
+
+        function normalize(value) {
+            let v = String(value || '').trim().toUpperCase();
+            if (/^#[0-9A-F]{3}$/.test(v)) v = '#' + v[1] + v[1] + v[2] + v[2] + v[3] + v[3];
+            return /^#[0-9A-F]{6}$/.test(v) ? v : '';
+        }
+
+        function hexToHsl(hex) {
+            const r = parseInt(hex.slice(1, 3), 16) / 255;
+            const g = parseInt(hex.slice(3, 5), 16) / 255;
+            const b = parseInt(hex.slice(5, 7), 16) / 255;
+            const max = Math.max(r, g, b);
+            const min = Math.min(r, g, b);
+            const l = (max + min) / 2;
+            const d = max - min;
+            let h = 0;
+            if (d) {
+                if (max === r) h = ((g - b) / d) % 6;
+                else if (max === g) h = (b - r) / d + 2;
+                else h = (r - g) / d + 4;
+                h *= 60;
+                if (h < 0) h += 360;
+            }
+            return { h: Math.round(h), l: Math.round(l * 100) };
+        }
+
+        function hslToHex(h, s, l) {
+            l /= 100;
+            const a = (s * Math.min(l, 1 - l)) / 100;
+            const f = (n) => {
+                const k = (n + h / 30) % 12;
+                const c = l - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
+                return Math.round(255 * c).toString(16).padStart(2, '0');
+            };
+            return ('#' + f(0) + f(8) + f(4)).toUpperCase();
+        }
+
+        function updateLightTrack(h) {
+            lightRange.style.background = 'linear-gradient(90deg, hsl(' + h + ',95%,20%), hsl(' + h + ',95%,52%), hsl(' + h + ',95%,85%))';
+        }
+
+        // opts.silent 不派发事件（回填用）；opts.select=false 不点亮色块；
+        // opts.syncSliders=false 拖动滑块时别回写滑块，否则会被取整拽回去。
+        function apply(hex, opts) {
+            const options = opts || {};
+            const next = normalize(hex);
+            if (!next) return;
+            current = next;
+            dot.style.background = next;
+            hexInput.value = next;
+            root.querySelectorAll('.cp1-swatch').forEach((el) => {
+                el.classList.toggle('active', options.select !== false && el.dataset.color === next);
+            });
+            if (options.syncSliders !== false) {
+                const hsl = hexToHsl(next);
+                hueRange.value = hsl.h;
+                lightRange.value = Math.min(Math.max(hsl.l, 20), 85);
+                hueVal.textContent = hsl.h + '°';
+                lightVal.textContent = lightRange.value + '%';
+                updateLightTrack(hsl.h);
+            }
+            if (!options.silent) {
+                root.dispatchEvent(new CustomEvent('color-change', { detail: { color: current } }));
+            }
+        }
+
+        function renderSwatches(selector, colors) {
+            const box = root.querySelector(selector);
+            box.innerHTML = colors.map((hex) => (
+                '<button type="button" class="cp1-swatch" data-color="' + hex + '"' +
+                ' style="background:' + hex + ';--swatch-color:' + hex + '"' +
+                ' aria-label="' + hex + '" title="' + hex + '">' + CHECK + '</button>'
+            )).join('');
+        }
+
+        function onSliderInput() {
+            const h = Number(hueRange.value);
+            const l = Number(lightRange.value);
+            hueVal.textContent = h + '°';
+            lightVal.textContent = l + '%';
+            updateLightTrack(h);
+            apply(hslToHex(h, 92, l), { syncSliders: false });
+        }
+
+        renderSwatches('[data-group="vibrant"]', VIBRANT);
+        renderSwatches('[data-group="pastel"]', PASTEL);
+
+        root.addEventListener('click', (event) => {
+            const swatch = event.target.closest('.cp1-swatch');
+            if (swatch) {
+                apply(swatch.dataset.color);
+                return;
+            }
+
+            const segBtn = event.target.closest('.cp1-seg-btn');
+            if (segBtn) {
+                const target = segBtn.dataset.target;
+                seg.dataset.tab = target;
+                segBtns.forEach((b) => b.classList.toggle('active', b === segBtn));
+                panels.forEach((p) => p.classList.toggle('active', p.dataset.panel === target));
+                return;
+            }
+
+            if (event.target.closest('.cp1-copy-btn')) {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(current).catch(() => {});
+                }
+                copyBtn.style.color = '#10B981';
+                setTimeout(() => { copyBtn.style.color = ''; }, 900);
+            }
+        });
+
+        hueRange.addEventListener('input', onSliderInput);
+        lightRange.addEventListener('input', onSliderInput);
+
+        hexInput.addEventListener('change', () => {
+            const next = normalize(hexInput.value);
+            if (next) apply(next);
+            else hexInput.value = current;
+        });
+
+        apply(current, { silent: true });
+        root.cp1 = { setColor: apply, getColor: () => current };
+    }
+
+    function syncAccentPicker(item) {
+        const picker = document.querySelector('[data-color-picker]');
+        if (picker && picker.cp1) picker.cp1.setColor(accentHex(item), { silent: true });
     }
 
     function applyAccent(item) {
@@ -441,19 +569,22 @@
             (item._receipt ? 'true' : 'false') + '"></button>' +
             '</div>');
 
-        markup += inlineItem('安全确认',
-            '打开后，手机上执行前先弹一次确认框，点「确定」才执行。',
-            '<div class="inline-switch">' +
-            '<button class="switch" id="f-confirm" role="switch" aria-checked="' +
-            (item.require_confirm ? 'true' : 'false') + '"></button>' +
-            '</div>');
+        // 手机端只在按钮卡上弹确认：开关和滑块没有这一层，配置项也就不给。
+        if (item.type === 'button') {
+            markup += inlineItem('安全确认',
+                '打开后，手机上执行前先弹一次确认框，点「确定」才执行。',
+                '<div class="inline-switch">' +
+                '<button class="switch" id="f-confirm" role="switch" aria-checked="' +
+                (item.require_confirm ? 'true' : 'false') + '"></button>' +
+                '</div>');
 
-        markup +=
-            '<div class="inline-item' + (item.require_confirm ? '' : ' hidden') + '" id="confirm-msg-item">' +
-            '<span class="label">' + T('确认文案') + '</span>' +
-            '<input class="input inline-input" id="f-confirm-msg" maxlength="40" placeholder="' +
-            esc(T('确定要关机吗？')) + '" />' +
-            '</div>';
+            markup +=
+                '<div class="inline-item' + (item.require_confirm ? '' : ' hidden') + '" id="confirm-msg-item">' +
+                '<span class="label">' + T('确认文案') + '</span>' +
+                '<input class="input inline-input" id="f-confirm-msg" maxlength="40" placeholder="' +
+                esc(T('确定要关机吗？')) + '" />' +
+                '</div>';
+        }
 
         return '<div class="inline-row span-2">' + markup + '</div>' +
             '<div class="note-strip span-2 hidden" id="receipt-note"></div>' +
@@ -552,9 +683,9 @@
 
         const warn = $('warn-strip');
         if (!warn) return;
-        const sliderOff = item.type === 'slider' && !item.require_confirm;
-        warn.classList.toggle('hidden', !sliderOff);
-        warn.textContent = T('滑块每拖一次都会执行一次命令。关掉确认后，拖到一半松手的数值也会直接执行。');
+        const slider = item.type === 'slider';
+        warn.classList.toggle('hidden', !slider);
+        warn.textContent = T('滑块每松开一次就执行一次命令，手机上不会先弹确认。');
     }
 
     // ------------------------------------------------------------ 测试
@@ -835,17 +966,18 @@
     // ------------------------------------------------------------ 保存
 
     function sanitize(item) {
+        const kind = item.type === 'toggle' || item.type === 'slider' ? item.type : 'button';
         const out = {
             action_id: item.action_id,
             title: (item.title || '').trim() || T('未命名'),
             subtitle: (item.subtitle || '').trim(),
             icon: item.icon || 'circle',
             accent: tone(item),
-            type: item.type || 'button',
+            type: kind,
             span: item.span === 2 ? 2 : 1,
-            require_confirm: !!item.require_confirm,
+            require_confirm: kind === 'button' && !!item.require_confirm,
         };
-        if (item.require_confirm) {
+        if (out.require_confirm) {
             out.confirm_msg =
                 (item.confirm_msg || '').trim() || T('确定要执行「{name}」吗？', { name: out.title });
         }
@@ -1270,35 +1402,19 @@
             renderPreview();
         });
 
-        $('f-accent').addEventListener('click', (event) => {
-            const button = event.target.closest('[data-hex]');
-            const item = current();
-            if (!button || !item) return;
-            item.accent = button.dataset.hex;
-            markDirty(true);
-            renderAccents(item);
-            applyAccent(item);
-            renderList();
-            renderPreview();
-        });
-
-        // 系统调色板：拖动时实时跟着变，关掉对话框再统一刷新一遍。
-        $('f-accent').addEventListener('input', (event) => {
-            if (event.target.id !== 'f-color') return;
-            const item = current();
-            if (!item) return;
-            item.accent = event.target.value.toLowerCase();
-            markDirty(true);
-
-            $('f-accent').querySelectorAll('.swatch').forEach((node) => node.classList.remove('active'));
-            const tile = $('f-color-tile');
-            tile.classList.add('active');
-            tile.style.setProperty('--c', item.accent);
-
-            applyAccent(item);
-            renderList();
-            renderPreview();
-        });
+        // 颜色卡片：预设、自定义滑块、手输色值都会派 color-change
+        const colorPicker = document.querySelector('[data-color-picker]');
+        if (colorPicker) {
+            colorPicker.addEventListener('color-change', (event) => {
+                const item = current();
+                if (!item) return;
+                item.accent = event.detail.color;
+                markDirty(true);
+                applyAccent(item);
+                renderList();
+                renderPreview();
+            });
+        }
 
         $('f-type').addEventListener('click', (event) => {
             const button = event.target.closest('button[data-value]');
@@ -1308,8 +1424,12 @@
             if (next === item.type) return;
 
             item.type = next;
+            if (next !== 'button') {
+                // 手机端只在按钮卡上弹确认，开关和滑块带着这个标记会点了没反应
+                item.require_confirm = false;
+                item.confirm_msg = '';
+            }
             if (next === 'slider') {
-                item.require_confirm = true;
                 if (item.span !== 2) item.span = 2;
                 if (typeof item.value !== 'number') item.value = 50;
             }
@@ -1648,6 +1768,7 @@
 
     async function boot() {
         paintStatic();
+        initColorPicker();
         initTips();
         bindList();
         bindNameEdit();

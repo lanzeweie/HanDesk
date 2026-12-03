@@ -53,10 +53,15 @@
         '闪电': 'Bolt',
         '换一个': 'Change',
         '颜色': 'Colour',
-        '图标底色，手机卡片的整体色调跟着它走。点最后一个加号可以用系统调色板挑任意颜色。':
-            'Icon background — the whole card picks up this tint. The last swatch opens the system colour picker.',
-        '自定义颜色': 'Custom colour',
-        '选择颜色': 'Choose colour',
+        '图标底色，手机卡片的整体色调跟着它走。从预设里挑一个，或者切到自定义调色相和亮度。':
+            'Icon background — the whole card picks up this tint. Pick a preset, or switch to custom and adjust hue and lightness.',
+        '预设': 'Presets',
+        '自定义': 'Custom',
+        '活力': 'Vivid',
+        '柔和': 'Soft',
+        '色相': 'Hue',
+        '亮度': 'Lightness',
+        '复制色值': 'Copy colour',
         '蓝': 'Blue',
         '橙': 'Orange',
         '绿': 'Green',
@@ -151,8 +156,8 @@
         '当前数值': 'Current value',
         '测试命令时用的数值，也决定手机第一次显示多少。':
             'Value used when testing, and the first value the phone shows.',
-        '滑块每拖一次都会执行一次命令。关掉确认后，拖到一半松手的数值也会直接执行。':
-            'Every drag runs the command. With confirmation off, releasing mid-drag runs that value directly.',
+        '滑块每松开一次就执行一次命令，手机上不会先弹确认。':
+            'Each release of the slider runs the command; the phone never asks first.',
         // ---------------- 预览 ----------------
         '预览': 'Preview',
         '手机上自定指令页的样子，改哪一项这里都跟着变。':

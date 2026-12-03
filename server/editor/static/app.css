@@ -1054,72 +1054,261 @@ body.dragging {
     box-shadow: 0 6px 16px rgba(13, 132, 255, 0.3);
 }
 
-/* 颜色 */
+/* 颜色：预设色板 + 自定义（色相 / 亮度）两段，底部显示当前色值 */
 
-.swatches {
+.cp1-card {
+    width: 100%;
+    padding: 16px;
+    border-radius: 18px;
+    border: 1px solid #f1f3f6;
+    background: #fafbfd;
+    color: #111827;
+    box-sizing: border-box;
+}
+
+.cp1-card * {
+    box-sizing: border-box;
+}
+
+.cp1-header {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    min-height: 62px;
+    justify-content: space-between;
+    margin-bottom: 14px;
 }
 
-.swatch {
+/* 编辑器这边表单已经有「颜色」标题，卡片里只留分段 */
+.cp1-header.is-solo {
+    justify-content: flex-end;
+}
+
+.cp1-seg {
     position: relative;
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    border: 0;
-    border-radius: 8px;
-    background: var(--c);
-    box-shadow: inset 0 0 0 1px rgba(16, 24, 40, 0.12);
     display: grid;
-    place-items: center;
-    color: #fff;
-    font-size: 15px;
-    transition: transform 0.12s ease, box-shadow 0.14s ease;
-    user-select: none;
+    grid-template-columns: 1fr 1fr;
+    width: 124px;
+    padding: 3px;
+    border-radius: 999px;
+    background: #f1f3f6;
 }
 
-.swatch:hover {
-    transform: translateY(-1px);
-}
-
-.swatch.active {
-    box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--c);
-}
-
-/* 原生取色器：圆点本身，点开就是系统调色板 */
-.swatch-pick {
-    background: #fff;
-    border: 1.5px dashed #c6ccd7;
-    border-radius: 8px;
-    color: var(--sub);
-    cursor: pointer;
-}
-
-.swatch-pick:hover {
-    border-color: var(--blue);
-    color: var(--blue);
-}
-
-.swatch-pick.active {
-    border: 0;
-    color: #fff;
-    box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--c);
-}
-
-.swatch-pick input[type='color'] {
+.cp1-seg-indicator {
     position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
+    top: 3px;
+    left: 3px;
+    width: calc(50% - 3px);
+    height: calc(100% - 6px);
+    border-radius: 999px;
+    background: #ffffff;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+    transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.cp1-seg[data-tab='custom'] .cp1-seg-indicator {
+    transform: translateX(100%);
+}
+
+.cp1-seg-btn {
+    position: relative;
+    z-index: 1;
+    padding: 5px 0;
+    border: 0;
+    background: transparent;
+    font-size: 12px;
+    font-weight: 500;
+    color: #6b7280;
+    cursor: pointer;
+    transition: color 0.2s;
+}
+
+.cp1-seg-btn.active {
+    color: #111827;
+    font-weight: 600;
+}
+
+.cp1-panel {
+    display: none;
+}
+
+.cp1-panel.active {
+    display: block;
+    animation: cp1Fade 0.2s ease;
+}
+
+@keyframes cp1Fade {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
+}
+
+.cp1-group {
+    margin-bottom: 14px;
+}
+
+.cp1-group:last-of-type {
+    margin-bottom: 10px;
+}
+
+.cp1-group-label {
+    margin-bottom: 9px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #8c95a4;
+}
+
+.cp1-swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.cp1-swatch {
+    position: relative;
+    width: 36px;
+    height: 36px;
     padding: 0;
     border: 0;
-    border-radius: 8px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 0.16s ease, box-shadow 0.2s ease;
+}
+
+.cp1-swatch:hover {
+    transform: scale(1.08);
+}
+
+.cp1-swatch.active {
+    box-shadow: 0 0 0 2.5px #fafbfd, 0 0 0 4.5px var(--swatch-color);
+}
+
+.cp1-swatch svg {
+    width: 16px;
+    height: 16px;
     opacity: 0;
+    transform: scale(0.6);
+    transition: all 0.18s ease;
+    color: #fff;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.18));
+}
+
+.cp1-swatch.active svg {
+    opacity: 1;
+    transform: scale(1);
+}
+
+.cp1-slider-row {
+    margin-bottom: 12px;
+}
+
+.cp1-slider-row:last-child {
+    margin-bottom: 2px;
+}
+
+.cp1-slider-head {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 7px;
+    font-size: 12px;
+    color: #6b7280;
+}
+
+.cp1-range {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    outline: none;
     cursor: pointer;
 }
+
+.cp1-range-hue {
+    background: linear-gradient(90deg, #ff3b30, #ff9500, #ffcc00, #34c759, #00c7be, #007aff, #5856d6, #af52de, #ff2d55, #ff3b30);
+}
+
+.cp1-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fff;
+    border: 2px solid #fff;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.24);
+    cursor: pointer;
+}
+
+.cp1-range::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.24);
+    cursor: pointer;
+}
+
+.cp1-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid #f1f3f6;
+}
+
+.cp1-hex-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.cp1-dot {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #0d84ff;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.cp1-hex-input {
+    width: 84px;
+    padding: 2px 4px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 500;
+    color: #1f2937;
+    outline: none;
+    text-transform: uppercase;
+}
+
+.cp1-hex-input:focus {
+    background: #f3f4f6;
+}
+
+.cp1-copy-btn {
+    width: 30px;
+    height: 30px;
+    border: 0;
+    border-radius: 9px;
+    background: #f4f5f7;
+    color: #4b5563;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.16s ease;
+}
+
+.cp1-copy-btn:hover {
+    background: #e5e7eb;
+    color: #111827;
+}
+
 /* ---------------------------------------------------------------- 预览 */
 
 .preview-panel .panel-body {

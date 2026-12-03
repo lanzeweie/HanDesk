@@ -104,8 +104,51 @@
                         </div>
 
                         <div class="field">
-                            <span class="label" data-help="图标底色，手机卡片的整体色调跟着它走。点最后一个加号可以用系统调色板挑任意颜色。" data-i18n-help data-i18n>颜色</span>
-                            <div class="swatches" id="f-accent"></div>
+                            <span class="label" data-help="图标底色，手机卡片的整体色调跟着它走。从预设里挑一个，或者切到自定义调色相和亮度。" data-i18n-help data-i18n>颜色</span>
+                            <div class="cp1-card" data-color-picker>
+                                <div class="cp1-header is-solo">
+                                    <div class="cp1-seg" data-tab="preset">
+                                        <div class="cp1-seg-indicator"></div>
+                                        <button type="button" class="cp1-seg-btn active" data-target="preset" data-i18n>预设</button>
+                                        <button type="button" class="cp1-seg-btn" data-target="custom" data-i18n>自定义</button>
+                                    </div>
+                                </div>
+
+                                <div class="cp1-panel active" data-panel="preset">
+                                    <div class="cp1-group">
+                                        <div class="cp1-group-label" data-i18n>活力</div>
+                                        <div class="cp1-swatches" data-group="vibrant"></div>
+                                    </div>
+                                    <div class="cp1-group">
+                                        <div class="cp1-group-label" data-i18n>柔和</div>
+                                        <div class="cp1-swatches" data-group="pastel"></div>
+                                    </div>
+                                </div>
+
+                                <div class="cp1-panel" data-panel="custom">
+                                    <div class="cp1-slider-row">
+                                        <div class="cp1-slider-head"><span data-i18n>色相</span><span class="cp1-hue-val">211°</span></div>
+                                        <input type="range" class="cp1-range cp1-range-hue" min="0" max="360" value="211" aria-label="色相" />
+                                    </div>
+                                    <div class="cp1-slider-row">
+                                        <div class="cp1-slider-head"><span data-i18n>亮度</span><span class="cp1-light-val">53%</span></div>
+                                        <input type="range" class="cp1-range cp1-range-light" min="20" max="85" value="53" aria-label="亮度" />
+                                    </div>
+                                </div>
+
+                                <div class="cp1-footer">
+                                    <div class="cp1-hex-wrap">
+                                        <span class="cp1-dot"></span>
+                                        <input type="text" class="cp1-hex-input" value="#0D84FF" maxlength="7" aria-label="HEX 颜色值" spellcheck="false" />
+                                    </div>
+                                    <button type="button" class="cp1-copy-btn" data-i18n-title title="复制色值" aria-label="复制色值">
+                                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                                        </svg>
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </section>
@@ -117,9 +160,9 @@
                         <div class="inline-item">
                             <span class="label" data-i18n>类型</span>
                             <div class="segmented" id="f-type">
-                                <button data-value="button" data-help="按一次执行一次，不留状态。适合锁屏、关机、打开程序。" data-i18n-help>按钮</button>
-                                <button data-value="toggle" data-help="记住开和关两种状态，开的时候跑一条命令，关的时候跑另一条。" data-i18n-help>开关</button>
-                                <button data-value="slider" data-help="拖出一个数值，每拖一次跑一次命令，命令里的 {value} 换成当前数值。" data-i18n-help>滑块</button>
+                                <button data-value="button" data-help="按一次执行一次，不留状态。适合锁屏、关机、打开程序。" data-i18n-help data-i18n>按钮</button>
+                                <button data-value="toggle" data-help="记住开和关两种状态，开的时候跑一条命令，关的时候跑另一条。" data-i18n-help data-i18n>开关</button>
+                                <button data-value="slider" data-help="拖出一个数值，每拖一次跑一次命令，命令里的 {value} 换成当前数值。" data-i18n-help data-i18n>滑块</button>
                             </div>
                         </div>
 

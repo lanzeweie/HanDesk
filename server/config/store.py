@@ -411,16 +411,33 @@ def _normalize_order_item(item: Any) -> dict[str, Any] | None:
     # 否则存进去什么就原样下发什么，等于把 HTML 注入的口子开在数据层。
     icon = str(item.get("icon") or "").strip()
     normalized["icon"] = icon if re.fullmatch(r"[a-z0-9-]{1,32}", icon) else "circle"
+    # accent 会拼进手机端的 style 变量（--tone-rgb），只放行四个预设名和 #rrggbb，
+    # 否则存进去什么就原样下发什么，等于把 CSS / HTML 注入的口子开在数据层。
+    accent = str(item.get("accent") or "").strip().lower()
+    normalized["accent"] = accent if (
+        accent in ("blue", "orange", "green", "red")
+        or re.fullmatch(r"#[0-9a-f]{6}", accent)
+    ) else "blue"
     item_type = str(item.get("type") or "button").lower()
     normalized["type"] = item_type if item_type in ("button", "toggle", "slider") else "button"
     # 开了回执的动作，执行完会把输出留在内存里给手机端看；这个标记要下发，
     # 客户端靠它决定这张卡要不要给出「历史」入口。
     normalized["_receipt"] = bool(item.get("_receipt", False))
+    # 宽度只认 1 / 2：手机端拿 `span === 2` 判整行，字符串 "2" 会被当成半宽。
+    try:
+        span = int(item.get("span"))
+    except (TypeError, ValueError):
+        span = 1
+    normalized["span"] = 2 if span == 2 else 1
     if normalized["type"] == "button":
-        normalized.setdefault("accent", "blue")
         normalized["require_confirm"] = bool(item.get("require_confirm", False))
         if normalized["require_confirm"] and not normalized.get("confirm_msg"):
             normalized["confirm_msg"] = f"确定要执行「{normalized['title']}」吗？"
+    else:
+        # 手机端只在按钮卡上弹确认；开关和滑块带着这个标记会让服务端拒绝执行，
+        # 客户端却永远不会补上 confirmed。
+        normalized.pop("require_confirm", None)
+        normalized.pop("confirm_msg", None)
     return normalized
 
 
@@ -472,6 +489,26 @@ def update_action_value(action_id: str, value: Any) -> None:
                 item["value"] = value
                 save_orderlist(items)
                 return
+
+
+def upsert_import_item(item: dict[str, Any]) -> str | None:
+    """社区一键导入：同一 action_id 已在就整条替换，重复导入等于刷新内容。
+
+    读改写必须在同一把文件锁里：编辑器的整体保存和这里的分条写入可能同时发生，
+    各自读到旧列表会把对方刚写的那条吞掉。返回 "created" / "updated"，
+    写盘失败返回 None。
+    """
+    action_id = str(item.get("action_id") or "").strip()
+    if not action_id:
+        return None
+    with _lock_for(ORDERLIST_PATH):
+        items = load_orderlist()
+        for index, existing in enumerate(items):
+            if existing.get("action_id") == action_id:
+                items[index] = item
+                return "updated" if save_orderlist(items) else None
+        items.append(item)
+        return "created" if save_orderlist(items) else None
 
 
 def _launch_command() -> str:
