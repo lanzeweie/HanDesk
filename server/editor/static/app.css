@@ -613,6 +613,33 @@ body.dragging {
     white-space: nowrap;
 }
 
+/* 字段名右边挂「已用/上限」，让截断看得见，不要静默吃掉用户的字。 */
+.field-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+}
+
+.field-head .label {
+    margin-bottom: 0;
+}
+
+.field-count {
+    flex: none;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--sub);
+    opacity: 0.6;
+    font-variant-numeric: tabular-nums;
+}
+
+.field-count.full {
+    color: var(--blue);
+    opacity: 1;
+}
+
 [data-help]:hover {
     color: var(--blue);
 }
@@ -1056,10 +1083,70 @@ body.dragging {
 
 /* 颜色：预设色板 + 自定义（色相 / 亮度）两段，底部显示当前色值 */
 
+/* 颜色触发器：收起时只占一行，点开才出浮层 */
+.field-color {
+    position: relative;
+}
+
+.color-dropdown {
+    position: relative;
+    width: 100%;
+}
+
+.color-trigger {
+    height: 48px;
+    padding: 0 12px;
+    gap: 10px;
+    list-style: none;
+    cursor: pointer;
+    box-sizing: border-box;
+}
+
+.color-trigger::-webkit-details-marker {
+    display: none;
+}
+
+.color-preview {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    flex-shrink: 0;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.color-hex-label {
+    font-family: var(--mono);
+    font-size: 13px;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+}
+
+.color-dropdown[open] .color-trigger {
+    border-color: rgba(13, 132, 255, 0.45);
+    box-shadow: 0 0 0 3px rgba(13, 132, 255, 0.1);
+}
+
+.color-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 999;
+    width: max-content;
+    min-width: 100%;
+    max-width: 320px;
+}
+
+.color-popover .cp1-card {
+    max-width: none;
+    width: 100%;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
 .cp1-card {
     width: 100%;
-    padding: 16px;
-    border-radius: 18px;
+    max-width: 360px;
+    padding: 12px;
+    border-radius: 16px;
     border: 1px solid #f1f3f6;
     background: #fafbfd;
     color: #111827;
@@ -1074,7 +1161,7 @@ body.dragging {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 14px;
+    margin-bottom: 10px;
 }
 
 /* 编辑器这边表单已经有「颜色」标题，卡片里只留分段 */
@@ -1086,7 +1173,7 @@ body.dragging {
     position: relative;
     display: grid;
     grid-template-columns: 1fr 1fr;
-    width: 124px;
+    width: 112px;
     padding: 3px;
     border-radius: 999px;
     background: #f1f3f6;
@@ -1141,30 +1228,32 @@ body.dragging {
 }
 
 .cp1-group {
-    margin-bottom: 14px;
-}
-
-.cp1-group:last-of-type {
     margin-bottom: 10px;
 }
 
+.cp1-group:last-of-type {
+    margin-bottom: 8px;
+}
+
 .cp1-group-label {
-    margin-bottom: 9px;
-    font-size: 12px;
+    margin-bottom: 6px;
+    font-size: 11px;
     font-weight: 500;
     color: #8c95a4;
 }
 
+/* 八列铺满：色块按列宽自适应，不会在右边留一大片空 */
 .cp1-swatches {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 8px;
 }
 
 .cp1-swatch {
     position: relative;
-    width: 36px;
-    height: 36px;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1;
     padding: 0;
     border: 0;
     border-radius: 50%;
@@ -1253,8 +1342,8 @@ body.dragging {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-top: 14px;
-    padding-top: 12px;
+    margin-top: 10px;
+    padding-top: 10px;
     border-top: 1px solid #f1f3f6;
 }
 
@@ -1273,13 +1362,13 @@ body.dragging {
 }
 
 .cp1-hex-input {
-    width: 84px;
+    width: 76px;
     padding: 2px 4px;
     border: 0;
     border-radius: 6px;
     background: transparent;
     font-family: var(--mono);
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
     color: #1f2937;
     outline: none;
@@ -1291,10 +1380,10 @@ body.dragging {
 }
 
 .cp1-copy-btn {
-    width: 30px;
-    height: 30px;
+    width: 28px;
+    height: 28px;
     border: 0;
-    border-radius: 9px;
+    border-radius: 8px;
     background: #f4f5f7;
     color: #4b5563;
     display: inline-flex;
@@ -1377,6 +1466,11 @@ body.dragging {
     grid-template-columns: 1fr 1fr;
     gap: 10px;
     min-height: 120px;
+}
+
+/* 网格项默认 min-width:auto，一行 nowrap 的说明会把整列顶宽、把卡片挤出手机壳。 */
+.phone-grid > .card {
+    min-width: 0;
 }
 
 .card {

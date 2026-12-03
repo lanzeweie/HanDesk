@@ -85,13 +85,19 @@
 
                     <div class="group-grid">
                         <div class="field">
-                            <label class="label" for="f-title" data-help="卡片上最显眼的一行字，四个到八个字最好认。" data-i18n-help data-i18n>标题</label>
-                            <input class="input input-xl" id="f-title" maxlength="20" placeholder="一键锁屏" data-i18n-placeholder />
+                            <div class="field-head">
+                                <label class="label" for="f-title" data-help="卡片上最显眼的一行字，四个到八个字最好认，最多 12 个字。" data-i18n-help data-i18n>标题</label>
+                                <span class="field-count" id="f-title-count">0/12</span>
+                            </div>
+                            <input class="input input-xl" id="f-title" maxlength="12" placeholder="一键锁屏" data-i18n-placeholder />
                         </div>
 
                         <div class="field">
-                            <label class="label" for="f-subtitle" data-help="标题下面的一行小字，写清什么时候用它。" data-i18n-help data-i18n>说明</label>
-                            <input class="input" id="f-subtitle" maxlength="32" placeholder="离开座位时快速锁定" data-i18n-placeholder />
+                            <div class="field-head">
+                                <label class="label" for="f-subtitle" data-help="标题下面的一行小字，写清什么时候用它，最多 24 个字。" data-i18n-help data-i18n>说明</label>
+                                <span class="field-count" id="f-subtitle-count">0/24</span>
+                            </div>
+                            <input class="input" id="f-subtitle" maxlength="24" placeholder="离开座位时快速锁定" data-i18n-placeholder />
                         </div>
 
                         <div class="field">
@@ -103,52 +109,62 @@
                             </button>
                         </div>
 
-                        <div class="field">
+                        <div class="field field-color">
                             <span class="label" data-help="图标底色，手机卡片的整体色调跟着它走。从预设里挑一个，或者切到自定义调色相和亮度。" data-i18n-help data-i18n>颜色</span>
-                            <div class="cp1-card" data-color-picker>
-                                <div class="cp1-header is-solo">
-                                    <div class="cp1-seg" data-tab="preset">
-                                        <div class="cp1-seg-indicator"></div>
-                                        <button type="button" class="cp1-seg-btn active" data-target="preset" data-i18n>预设</button>
-                                        <button type="button" class="cp1-seg-btn" data-target="custom" data-i18n>自定义</button>
-                                    </div>
-                                </div>
+                            <details class="color-dropdown" id="f-accent-dropdown">
+                                <summary class="icon-trigger color-trigger">
+                                    <span class="color-preview" id="f-accent-preview"></span>
+                                    <span class="icon-name color-hex-label" id="f-accent-label">#0D84FF</span>
+                                    <span class="icon-change" data-i18n>换一个</span>
+                                </summary>
 
-                                <div class="cp1-panel active" data-panel="preset">
-                                    <div class="cp1-group">
-                                        <div class="cp1-group-label" data-i18n>活力</div>
-                                        <div class="cp1-swatches" data-group="vibrant"></div>
-                                    </div>
-                                    <div class="cp1-group">
-                                        <div class="cp1-group-label" data-i18n>柔和</div>
-                                        <div class="cp1-swatches" data-group="pastel"></div>
-                                    </div>
-                                </div>
+                                <div class="color-popover">
+                                    <div class="cp1-card" data-color-picker>
+                                        <div class="cp1-header is-solo">
+                                            <div class="cp1-seg" data-tab="preset">
+                                                <div class="cp1-seg-indicator"></div>
+                                                <button type="button" class="cp1-seg-btn active" data-target="preset" data-i18n>预设</button>
+                                                <button type="button" class="cp1-seg-btn" data-target="custom" data-i18n>自定义</button>
+                                            </div>
+                                        </div>
 
-                                <div class="cp1-panel" data-panel="custom">
-                                    <div class="cp1-slider-row">
-                                        <div class="cp1-slider-head"><span data-i18n>色相</span><span class="cp1-hue-val">211°</span></div>
-                                        <input type="range" class="cp1-range cp1-range-hue" min="0" max="360" value="211" aria-label="色相" />
-                                    </div>
-                                    <div class="cp1-slider-row">
-                                        <div class="cp1-slider-head"><span data-i18n>亮度</span><span class="cp1-light-val">53%</span></div>
-                                        <input type="range" class="cp1-range cp1-range-light" min="20" max="85" value="53" aria-label="亮度" />
-                                    </div>
-                                </div>
+                                        <div class="cp1-panel active" data-panel="preset">
+                                            <div class="cp1-group">
+                                                <div class="cp1-group-label" data-i18n>活力</div>
+                                                <div class="cp1-swatches" data-group="vibrant"></div>
+                                            </div>
+                                            <div class="cp1-group">
+                                                <div class="cp1-group-label" data-i18n>柔和</div>
+                                                <div class="cp1-swatches" data-group="pastel"></div>
+                                            </div>
+                                        </div>
 
-                                <div class="cp1-footer">
-                                    <div class="cp1-hex-wrap">
-                                        <span class="cp1-dot"></span>
-                                        <input type="text" class="cp1-hex-input" value="#0D84FF" maxlength="7" aria-label="HEX 颜色值" spellcheck="false" />
+                                        <div class="cp1-panel" data-panel="custom">
+                                            <div class="cp1-slider-row">
+                                                <div class="cp1-slider-head"><span data-i18n>色相</span><span class="cp1-hue-val">211°</span></div>
+                                                <input type="range" class="cp1-range cp1-range-hue" min="0" max="360" value="211" aria-label="色相" />
+                                            </div>
+                                            <div class="cp1-slider-row">
+                                                <div class="cp1-slider-head"><span data-i18n>亮度</span><span class="cp1-light-val">53%</span></div>
+                                                <input type="range" class="cp1-range cp1-range-light" min="20" max="85" value="53" aria-label="亮度" />
+                                            </div>
+                                        </div>
+
+                                        <div class="cp1-footer">
+                                            <div class="cp1-hex-wrap">
+                                                <span class="cp1-dot"></span>
+                                                <input type="text" class="cp1-hex-input" value="#0D84FF" maxlength="7" aria-label="HEX 颜色值" spellcheck="false" />
+                                            </div>
+                                            <button type="button" class="cp1-copy-btn" data-i18n-title title="复制色值" aria-label="复制色值">
+                                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                                                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                                                </svg>
+                                            </button>
+                                        </div>
                                     </div>
-                                    <button type="button" class="cp1-copy-btn" data-i18n-title title="复制色值" aria-label="复制色值">
-                                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                                        </svg>
-                                    </button>
                                 </div>
-                            </div>
+                            </details>
                         </div>
                     </div>
                 </section>

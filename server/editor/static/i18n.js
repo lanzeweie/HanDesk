@@ -40,12 +40,12 @@
         '导出': 'Export',
         '删除': 'Delete',
         '标题': 'Title',
-        '卡片上最显眼的一行字，四个到八个字最好认。':
-            'The most visible line on the card. Four to eight characters read best.',
+        '卡片上最显眼的一行字，四个到八个字最好认，最多 12 个字。':
+            'The most visible line on the card. Four to eight characters read best; 12 max.',
         '一键锁屏': 'Lock screen',
         '说明': 'Description',
-        '标题下面的一行小字，写清什么时候用它。':
-            'A short line under the title: when should you use this?',
+        '标题下面的一行小字，写清什么时候用它，最多 24 个字。':
+            'A short line under the title: when should you use this? 24 characters max.',
         '离开座位时快速锁定': 'Lock it when you step away',
         '图标': 'Icon',
         '手机上显示的图标，点开可以按分组找，也能搜名字。':

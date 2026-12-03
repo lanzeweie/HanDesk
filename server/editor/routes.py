@@ -55,7 +55,22 @@ async def editor_page(request: Request) -> HTMLResponse:
     # 不会先闪一屏中文。编辑器是纯静态文件，这里只替换一次根标签。
     tag = f'<html lang="{"en" if i18n.is_english() else "zh-CN"}" data-lang="{i18n.current()}">'
     html = html.replace('<html lang="zh-CN">', tag, 1)
+    # 资源 URL 带文件修改时间：改了 app.css / app.js 刷新即生效，
+    # 不用让浏览器去赌缓存有没有过期，也不用用户记得硬刷新。
+    for name in ("app.css", "app.js", "i18n.js", "icons.js"):
+        html = html.replace(
+            f"/editor/assets/{name}",
+            f"/editor/assets/{name}?v={_asset_version(name)}",
+        )
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+def _asset_version(name: str) -> str:
+    """文件修改时间当版本号；读不到就退成 0，不影响页面打开。"""
+    try:
+        return str(int((_STATIC_DIR / name).stat().st_mtime))
+    except OSError:
+        return "0"
 
 
 @router.get("/assets/{name}")
@@ -73,7 +88,7 @@ async def editor_asset(name: str, request: Request) -> FileResponse:
         ".png": "image/png",
         ".ico": "image/x-icon",
     }.get(path.suffix, "application/octet-stream")
-    return FileResponse(path, media_type=media)
+    return FileResponse(path, media_type=media, headers={"Cache-Control": "no-cache"})
 
 
 # --------------------------------------------------------------------------- #

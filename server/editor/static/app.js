@@ -29,6 +29,10 @@
         { id: 'red', name: T('红'), hex: '#ff3b30' },
     ];
 
+    // 卡片上的标题、说明各占一行：手机半宽卡一行只放得下十来个字，超了就撑破排版。
+    // 输入框的 maxlength 拦得住手敲，拦不住粘贴导入和回填，所以数据层再收一道。
+    const LIMITS = { title: 12, subtitle: 24 };
+
     const ICON_LABEL = {};
     ICON_GROUPS.forEach((group) => {
         group.icons.forEach(([name, label]) => { ICON_LABEL[name] = label; });
@@ -65,6 +69,21 @@
     function num(value, fallback) {
         const parsed = Number(value);
         return Number.isFinite(parsed) ? parsed : fallback;
+    }
+
+    /** 按「字」截断，不按 UTF-16 单元——否则一个 emoji 会被切成半个。 */
+    function clampText(value, max) {
+        const chars = Array.from(String(value == null ? '' : value));
+        return chars.length > max ? chars.slice(0, max).join('') : chars.join('');
+    }
+
+    function paintCount(inputId, max) {
+        const input = $(inputId);
+        const label = $(inputId + '-count');
+        if (!input || !label) return;
+        const used = Array.from(input.value || '').length;
+        label.textContent = used + '/' + max;
+        label.classList.toggle('full', used >= max);
     }
 
     function newId() {
@@ -309,8 +328,10 @@
         $('btn-export').disabled = !item;
         if (!item) return;
 
-        $('f-title').value = item.title || '';
-        $('f-subtitle').value = item.subtitle || '';
+        $('f-title').value = clampText(item.title || '', LIMITS.title);
+        $('f-subtitle').value = clampText(item.subtitle || '', LIMITS.subtitle);
+        paintCount('f-title', LIMITS.title);
+        paintCount('f-subtitle', LIMITS.subtitle);
         $('icon-name').textContent = ICON_LABEL[item.icon] || T('未选择');
         $('icon-preview').innerHTML = icon(item.icon);
         applyAccent(item);
@@ -338,8 +359,8 @@
         const root = document.querySelector('[data-color-picker]');
         if (!root) return;
 
-        const VIBRANT = ['#0D84FF', '#00B8D9', '#10B981', '#F59E0B', '#F97316', '#EF4444'];
-        const PASTEL = ['#93C5FD', '#6EE7B7', '#A7C4A0', '#FDE68A', '#FDBA74', '#C4B5FD'];
+        const VIBRANT = ['#0D84FF', '#00B8D9', '#10B981', '#F59E0B', '#F97316', '#EF4444', '#FF2D55', '#AF52DE'];
+        const PASTEL = ['#93C5FD', '#6EE7B7', '#A7C4A0', '#FDE68A', '#FDBA74', '#FBCFE8', '#C4B5FD', '#A5B4FC'];
         const CHECK = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></svg>';
 
         const seg = root.querySelector('.cp1-seg');
@@ -353,6 +374,20 @@
         const lightVal = root.querySelector('.cp1-light-val');
         const copyBtn = root.querySelector('.cp1-copy-btn');
         let current = '#0D84FF';
+
+        // 触发器：收起时只显示当前色块和 HEX，点开才是浮层
+        const wrap = root.closest('details');
+        const triggerPreview = wrap ? wrap.querySelector('.color-preview') : null;
+        const triggerLabel = wrap ? wrap.querySelector('.color-hex-label') : null;
+
+        function paintTrigger() {
+            if (triggerPreview) triggerPreview.style.background = current;
+            if (triggerLabel) triggerLabel.textContent = current;
+        }
+
+        function closePopover() {
+            if (wrap) wrap.open = false;
+        }
 
         function normalize(value) {
             let v = String(value || '').trim().toUpperCase();
@@ -403,6 +438,7 @@
             current = next;
             dot.style.background = next;
             hexInput.value = next;
+            paintTrigger();
             root.querySelectorAll('.cp1-swatch').forEach((el) => {
                 el.classList.toggle('active', options.select !== false && el.dataset.color === next);
             });
@@ -444,6 +480,7 @@
             const swatch = event.target.closest('.cp1-swatch');
             if (swatch) {
                 apply(swatch.dataset.color);
+                closePopover();      // 选完就走，别让浮层挡着表单
                 return;
             }
 
@@ -470,12 +507,60 @@
 
         hexInput.addEventListener('change', () => {
             const next = normalize(hexInput.value);
-            if (next) apply(next);
-            else hexInput.value = current;
+            if (next) {
+                apply(next);
+                closePopover();
+            } else {
+                hexInput.value = current;
+            }
         });
 
+        // 点浮层外面、按 Esc 都收起
+        document.addEventListener('click', (event) => {
+            if (wrap && wrap.open && !wrap.contains(event.target)) wrap.open = false;
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && wrap && wrap.open) wrap.open = false;
+        });
+
+        // 浮层用 fixed 定位：表单是滚动容器，absolute 会被裁掉半截。
+        function placePopover() {
+            if (!wrap || !wrap.open) return;
+            const trigger = wrap.querySelector('.color-trigger');
+            const pop = wrap.querySelector('.color-popover');
+            if (!trigger || !pop) return;
+            const rect = trigger.getBoundingClientRect();
+            const width = Math.min(320, window.innerWidth - 16);
+            // 用实际高度判断放不放得下，估计值会把能向下展开的挤到上方
+            const height = pop.offsetHeight || 300;
+            let top = rect.bottom + 8;
+            if (top + height > window.innerHeight - 8) {
+                top = Math.max(8, rect.top - height - 8);
+            }
+            pop.style.position = 'fixed';
+            pop.style.width = width + 'px';
+            pop.style.minWidth = width + 'px';
+            pop.style.maxWidth = width + 'px';
+            // 右对齐触发器：触发器比浮层宽时，浮层贴着右边不飘
+            pop.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px';
+            pop.style.top = top + 'px';
+        }
+
+        if (wrap) {
+            wrap.addEventListener('toggle', () => {
+                if (wrap.open) placePopover();
+            });
+            // 滚动或缩放时收起，浮层不会跟着漂
+            window.addEventListener('scroll', () => {
+                if (wrap.open) wrap.open = false;
+            }, true);
+            window.addEventListener('resize', () => {
+                if (wrap.open) wrap.open = false;
+            });
+        }
+
         apply(current, { silent: true });
-        root.cp1 = { setColor: apply, getColor: () => current };
+        root.cp1 = { setColor: apply };
     }
 
     function syncAccentPicker(item) {
@@ -969,8 +1054,8 @@
         const kind = item.type === 'toggle' || item.type === 'slider' ? item.type : 'button';
         const out = {
             action_id: item.action_id,
-            title: (item.title || '').trim() || T('未命名'),
-            subtitle: (item.subtitle || '').trim(),
+            title: clampText((item.title || '').trim(), LIMITS.title) || T('未命名'),
+            subtitle: clampText((item.subtitle || '').trim(), LIMITS.subtitle),
             icon: item.icon || 'circle',
             accent: tone(item),
             type: kind,
@@ -1147,8 +1232,8 @@
         IMPORT_KEYS.forEach((key) => {
             if (source[key] !== undefined) item[key] = source[key];
         });
-        item.title = String(item.title).trim();
-        item.subtitle = String(item.subtitle || '').trim();
+        item.title = clampText(String(item.title).trim(), LIMITS.title);
+        item.subtitle = clampText(String(item.subtitle || '').trim(), LIMITS.subtitle);
         const type = String(item.type || 'button').toLowerCase();
         item.type = ['button', 'toggle', 'slider'].indexOf(type) >= 0 ? type : 'button';
         item.span = Number(item.span) === 2 ? 2 : 1;
@@ -1387,7 +1472,10 @@
         $('f-title').addEventListener('input', (event) => {
             const item = current();
             if (!item) return;
-            item.title = event.target.value;
+            const value = clampText(event.target.value, LIMITS.title);
+            if (value !== event.target.value) event.target.value = value;
+            item.title = value;
+            paintCount('f-title', LIMITS.title);
             markDirty(true);
             renderList();
             renderPreview();
@@ -1396,7 +1484,10 @@
         $('f-subtitle').addEventListener('input', (event) => {
             const item = current();
             if (!item) return;
-            item.subtitle = event.target.value;
+            const value = clampText(event.target.value, LIMITS.subtitle);
+            if (value !== event.target.value) event.target.value = value;
+            item.subtitle = value;
+            paintCount('f-subtitle', LIMITS.subtitle);
             markDirty(true);
             renderList();
             renderPreview();
