@@ -450,6 +450,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     _configure_stdio()
 
+    # 重复启动的提示是 Win32 MessageBox，在 wx 初始化之前就弹出并返回了。
+    # DPI 感知必须比任何窗口更早生效，否则 125% / 150% 缩放下整窗被位图拉伸，字发虚。
+    if not args.headless:
+        try:
+            from gui import theme
+
+            theme.enable_dpi_awareness()
+        except Exception:
+            logger.debug("提前启用 DPI 感知失败", exc_info=True)
+
     lock = SingleInstanceLock(MUTEX_NAME_HEADLESS if args.headless else MUTEX_NAME)
     if not lock.acquire():
         _notify_already_running(args.headless)
@@ -501,7 +511,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         import wx
 
-        from gui import theme
         from gui.tray import HanDeckTray
     except Exception:
         logger.exception("wxPython 初始化失败，无法创建托盘")
@@ -512,8 +521,7 @@ def main(argv: list[str] | None = None) -> int:
     _runtime.port = target_port
     ip = store.get_local_ipv4()
 
-    # 必须在 wx.App() 之前：让 125% / 150% 缩放下的字体不发虚。
-    theme.enable_dpi_awareness()
+    # DPI 感知已在 main() 开头启用，这里直接建 App。
     wx_app = wx.App(False)
     tray = HanDeckTray(_runtime, on_exit=lambda: _perform_shutdown(lock, tray, wx_app))
     _gui_bridge.tray = tray

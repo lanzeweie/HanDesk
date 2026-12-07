@@ -547,7 +547,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             dialogs.show_info(i18n.t("数据目录：{path}", path=store.DATA_DIR))
 
     def _on_about(self, _event) -> None:
-        """关于窗口：版本、版权、联系邮箱和两个可点击徽章。"""
+        """关于窗口：版本、版权、联系方式和两个可点击徽章。"""
         from gui.about_window import AboutDialog
 
         if self._about_dialog is not None:

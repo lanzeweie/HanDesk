@@ -67,6 +67,9 @@ _EN: dict[str, str] = {
     "HanDeck · 添加手机": "HanDeck · Add phone",
     "扫码": "QR code",
     "口令": "PIN",
+    "下载": "Download",
+    "用手机扫码下载手机端": "Scan to download the phone app",
+    "安卓 64 位安装包": "Android 64-bit package",
     "用手机相机扫这张码": "Scan this with your phone camera",
     "手机上点「添加电脑」，把这个码扫进去就行":
         "Tap “Add computer” on the phone and scan this code.",
@@ -80,6 +83,7 @@ _EN: dict[str, str] = {
     "关于 HanDeck · 涵涵轻控": "About HanDeck",
     "版权所有 © 涵涵大王": "© 涵涵大王. All rights reserved.",
     "联系邮箱": "Email",
+    "QQ群": "QQ group",
     "微软商店": "Microsoft Store",
     "HanDeck · 版本更新": "HanDeck · Update",
     "新版本 {version}": "New version {version}",

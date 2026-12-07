@@ -31,7 +31,7 @@ _QR_CARD_PADDING = 16
 _WINDOW_WIDTH = 400
 _WINDOW_HEIGHT = 540
 _SCREEN_MARGIN = 12  # 窗口与屏幕边缘至少留出的空隙
-_SEG_WIDTH = 196
+_SEG_WIDTH = 240
 _SEG_HEIGHT = 34
 _SEG_INSET = 3  # 选中段与轨道之间的留白
 _DIGIT_WIDTH = 46
@@ -42,6 +42,24 @@ _PILL_WIDTH = 200
 _PILL_HEIGHT = 30
 _BAR_WIDTH = 200
 _BAR_HEIGHT = 3
+
+# 手机端安装包地址：GitHub 的 latest 恒链，永远指向最新 release，发新版不用改这里；
+# 代价是资产名必须固定，所以指向构建产物一直沿用的 app-arm64-v8a-release.apk。
+_RELEASE_ASSET_URL = (
+    "https://github.com/lanzeweie/HanDesk-client"
+    "/releases/latest/download/app-arm64-v8a-release.apk"
+)
+_GH_PROXY = "https://gh-proxy.org/"
+
+
+def download_url() -> str:
+    """中文界面走 gh 代理，非中文直连 GitHub。
+
+    语言是「人在墙内、直连 GitHub 会卡」最省事的近似：中文界面基本等于国内网络。
+    """
+    if i18n.is_english():
+        return _RELEASE_ASSET_URL
+    return f"{_GH_PROXY}{_RELEASE_ASSET_URL}"
 
 
 class _Badge(wx.Control):
@@ -108,7 +126,7 @@ class _Badge(wx.Control):
 
 
 class _Segmented(wx.Control):
-    """两段胶囊切换（扫码 / 口令）。
+    """胶囊切换（扫码 / 口令 / 下载）。
 
     选中段是强调色实底 + 白字，未选中段只有淡色文字：状态只靠底色表达，
     不描边、不阴影。
@@ -152,8 +170,10 @@ class _Segmented(wx.Control):
         self.Refresh()
 
     def _segment_at(self, x: int) -> int:
-        index = 0 if x < self.GetSize().width // 2 else 1
-        return min(index, len(self._options) - 1)
+        count = len(self._options)
+        span = self.GetSize().width / float(count)
+        index = int(x / span) if span > 0 else 0
+        return max(0, min(index, count - 1))
 
     def _on_paint(self, _event: wx.PaintEvent) -> None:
         dc = wx.PaintDC(self)
@@ -278,6 +298,8 @@ class PairingWindow(BaseFrame):
             background=theme.SURFACE,
         )
         self.session = session
+        # 当前看的是哪一页：qr / pin 对应一次配对会话，download 只是安装包下载码。
+        self._view = session.method
         # 切换视图要换一份新凭据：会话由调用方（托盘）开，窗口只管显示。
         self._start_session = start_session
         self._total_seconds = max(session.remaining, 1)
@@ -298,8 +320,12 @@ class PairingWindow(BaseFrame):
 
         self._segments = _Segmented(
             panel,
-            [("qr", i18n.t("扫码")), ("pin", i18n.t("口令"))],
-            selected=session.method,
+            [
+                ("qr", i18n.t("扫码")),
+                ("pin", i18n.t("口令")),
+                ("download", i18n.t("下载")),
+            ],
+            selected=self._view,
             size=(theme.dp(self, _SEG_WIDTH), theme.dp(self, _SEG_HEIGHT)),
             radius=theme.dp(self, _SEG_HEIGHT) // 2,
             font=theme.ui_font(10, bold=True),
@@ -307,7 +333,7 @@ class PairingWindow(BaseFrame):
         )
         root.Add(self._segments, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, pad)
 
-        # 内容区吃掉剩余高度，两种视图切换时窗口尺寸不动。
+        # 内容区吃掉剩余高度，切页时窗口尺寸不动。
         self._body = wx.BoxSizer(wx.VERTICAL)
         root.Add(self._body, 1, wx.EXPAND)
 
@@ -346,21 +372,24 @@ class PairingWindow(BaseFrame):
     # ------------------------------------------------------------------ #
 
     def _build_body(self) -> None:
-        """按当前会话重画内容区。
+        """按当前页重画内容区。
 
-        切视图等于换一份凭据，旧控件整块丢掉重画：二维码要按新 URL 重新生成，
-        口令格也要换成新的 6 位数字，留着旧控件只会把两张凭据混在一个窗口里。
+        旧控件整块丢掉重画：二维码要按新 URL 重新生成，口令格也要换成新的 6 位数字，
+        留着旧控件只会把两页的凭据混在一个窗口里。
         """
         self._body.Clear(delete_windows=True)
         self._qr_card = None
         self._qr_bitmap = None
+        self._qr_png = b""
         self._qr_pixels = theme.dp(self, _QR_PIXELS)
 
         self._body.AddStretchSpacer(1)
-        if self.session.method == "qr":
+        if self._view == "qr":
             self._build_qr_content(self._panel, self._body)
-        else:
+        elif self._view == "pin":
             self._build_pin_content(self._panel, self._body)
+        else:
+            self._build_download_content(self._panel, self._body)
         self._body.AddStretchSpacer(1)
         self._panel.Layout()
 
@@ -387,6 +416,10 @@ class PairingWindow(BaseFrame):
             theme.dp(self, 6),
         )
 
+        self._add_qr_card(panel, root, self.session.qr_url or "")
+
+    def _add_qr_card(self, panel: wx.Window, root: wx.BoxSizer, text: str) -> None:
+        """把 text 编成二维码塞进白色圆角卡。生成失败就在卡里写一行错误，不让窗口跟着崩。"""
         card = RoundedPanel(
             panel,
             radius=theme.dp(self, 16),
@@ -398,7 +431,7 @@ class PairingWindow(BaseFrame):
         try:
             from auth.pairing import qr_png_bytes
 
-            self._qr_png = qr_png_bytes(self.session.qr_url or "")
+            self._qr_png = qr_png_bytes(text)
             bitmap = wx.StaticBitmap(card, bitmap=wx.Bitmap(self._qr_image(self._qr_pixels)))
             bitmap.SetBackgroundColour(theme.BG)
             card_inner.Add(bitmap, 0, wx.ALL, theme.dp(self, _QR_CARD_PADDING))
@@ -467,21 +500,64 @@ class PairingWindow(BaseFrame):
             theme.dp(self, 20),
         )
 
-    def _on_switch(self, method: str) -> None:
-        """换一种凭据：先把新会话开起来，成功了才动界面。"""
-        if method == self.session.method:
+    def _build_download_content(self, panel: wx.Window, root: wx.BoxSizer) -> None:
+        heading = wx.StaticText(panel, label=i18n.t("用手机扫码下载手机端"))
+        theme.style_text(
+            heading, size=15, colour=theme.TEXT, bold=True, background=theme.SURFACE
+        )
+        root.Add(heading, 0, wx.ALIGN_CENTER_HORIZONTAL)
+
+        subtitle = wx.StaticText(
+            panel,
+            label=i18n.t("安卓 64 位安装包"),
+            style=wx.ALIGN_CENTER_HORIZONTAL,
+        )
+        theme.style_text(
+            subtitle, size=9.5, colour=theme.SUBTLE, background=theme.SURFACE
+        )
+        root.Add(
+            subtitle,
+            0,
+            wx.ALIGN_CENTER_HORIZONTAL | wx.TOP,
+            theme.dp(self, 6),
+        )
+
+        self._add_qr_card(panel, root, download_url())
+
+    def _on_switch(self, view: str) -> None:
+        """换一页：扫码 / 口令换一份新凭据，下载页不动会话。"""
+        if view == self._view:
             return
+
+        if view == "download":
+            # 下载码是固定地址，不随会话过期：不重开会话，也不让 60 秒倒计时把窗口关了。
+            self._view = view
+            self._segments.SetSelected(view)
+            self._set_countdown_visible(False)
+            self._build_body()
+            self._fit_qr_to_height()
+            self._panel.Layout()
+            return
+
         try:
-            session = self._start_session(method)
+            session = self._start_session(view)
         except Exception:
             logger.exception("切换配对方式失败")
             return
+
+        self._view = view
         self.session = session
         self._total_seconds = max(session.remaining, 1)
-        self._segments.SetSelected(session.method)
+        self._segments.SetSelected(view)
+        self._set_countdown_visible(True)
         self._build_body()
         self._fit_qr_to_height()
         self._refresh_countdown()
+
+    def _set_countdown_visible(self, visible: bool) -> None:
+        self._pill.Show(visible)
+        self._bar.Show(visible)
+        self._panel.Layout()
 
     # ------------------------------------------------------------------ #
     # 尺寸自适应
@@ -574,6 +650,8 @@ class PairingWindow(BaseFrame):
         self.Layout()
 
     def _on_tick(self, _event: wx.TimerEvent) -> None:
+        if self._view == "download":
+            return
         if self.session.expired:
             self.Close(True)
             return

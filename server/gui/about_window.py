@@ -1,7 +1,7 @@
 """关于窗口（模态 wx.Dialog）。
 
-托盘右键「关于」打开：应用图标、版本、版权与联系邮箱，底部两个徽章分别跳
-GitHub 仓库和微软商店页面。所有样式取自 `gui.theme`。
+托盘右键「关于」打开：应用图标、版本、版权与联系方式（邮箱、QQ 群），底部两个
+徽章分别跳 GitHub 仓库和微软商店页面。所有样式取自 `gui.theme`。
 """
 
 from __future__ import annotations
@@ -59,19 +59,25 @@ class AboutDialog(wx.Dialog):
 
         contact = wx.FlexGridSizer(
             cols=2,
-            vgap=theme.dp(self, 3),
+            vgap=theme.dp(self, 6),
             hgap=theme.dp(self, 10),
         )
         email_label = wx.StaticText(self, label=i18n.t("联系邮箱"))
         theme.style_text(email_label, size=9.5, colour=theme.SUBTLE)
         contact.Add(email_label, 0, wx.ALIGN_TOP)
 
-        addresses = wx.BoxSizer(wx.VERTICAL)
-        for address in ("lanzeweie@foxmail.com", "lanzeweie@gmail.com"):
-            line = wx.StaticText(self, label=address)
-            theme.style_text(line, size=9.5, colour=theme.SUBTLE)
-            addresses.Add(line, 0)
-        contact.Add(addresses, 0)
+        email = wx.StaticText(self, label="lanzeweie@foxmail.com")
+        theme.style_text(email, size=9.5, colour=theme.SUBTLE)
+        contact.Add(email, 0)
+
+        qq_label = wx.StaticText(self, label=i18n.t("QQ群"))
+        theme.style_text(qq_label, size=9.5, colour=theme.SUBTLE)
+        contact.Add(qq_label, 0, wx.ALIGN_TOP)
+
+        qq = wx.StaticText(self, label="821473246")
+        theme.style_text(qq, size=9.5, colour=theme.SUBTLE)
+        contact.Add(qq, 0)
+
         root.Add(contact, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, theme.dp(self, 8))
 
         badges = wx.BoxSizer(wx.HORIZONTAL)
