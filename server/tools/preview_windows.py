@@ -103,25 +103,24 @@ def main(argv: list[str]) -> int:
     def shot_frame(name: str, window: wx.Window) -> None:
         results.append(_capture(window, os.path.join(out_dir, f"{name}.png")))
 
-    def make_pairing_pin() -> PairingWindow:
-        session = pairing.start(
-            "pin",
+    def pair_session(method: str):
+        return pairing.start(
+            method,
             ip="192.168.1.20",
             port=5202,
             name="书房的电脑",
             mac="AA:BB:CC:DD:EE:FF",
         )
-        return PairingWindow(None, session)
+
+    def make_pairing_pin() -> PairingWindow:
+        return PairingWindow(
+            None, pair_session("pin"), start_session=pair_session
+        )
 
     def make_pairing_qr() -> PairingWindow:
-        session = pairing.start(
-            "qr",
-            ip="192.168.1.20",
-            port=5202,
-            name="书房的电脑",
-            mac="AA:BB:CC:DD:EE:FF",
+        return PairingWindow(
+            None, pair_session("qr"), start_session=pair_session
         )
-        return PairingWindow(None, session)
 
     def make_update() -> UpdateWindow:
         release = {

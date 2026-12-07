@@ -30,8 +30,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 logger = logging.getLogger(__name__)
 
-_ID_PAIR_QR = wx.NewIdRef()
-_ID_PAIR_PIN = wx.NewIdRef()
+_ID_PAIR = wx.NewIdRef()
 _ID_EDITOR = wx.NewIdRef()
 _ID_COMMUNITY = wx.NewIdRef()
 _ID_AUTOSTART = wx.NewIdRef()
@@ -206,20 +205,12 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         address.Enable(False)
         menu.Append(address)
 
+        item_pair = menu.Append(_ID_PAIR, i18n.t("配对新手机"))
+        self.Bind(wx.EVT_MENU, self._on_pair, item_pair)
+
         # 版本号：启动时已经查过，点一下就开更新窗口；没查到时才现查一次。
         item_version = menu.Append(_ID_VERSION, self._version_label())
         self.Bind(wx.EVT_MENU, self._on_version_click, item_version)
-
-        menu.AppendSeparator()
-
-        item_pair_qr = menu.Append(_ID_PAIR_QR, i18n.t("配对新手机（扫码）"))
-        item_pair_pin = menu.Append(_ID_PAIR_PIN, i18n.t("配对新手机（6 位口令）"))
-        self.Bind(wx.EVT_MENU, lambda _e: self._on_pair("qr"), item_pair_qr)
-        self.Bind(wx.EVT_MENU, lambda _e: self._on_pair("pin"), item_pair_pin)
-
-        item_autostart = menu.AppendCheckItem(_ID_AUTOSTART, i18n.t("开机自启动"))
-        item_autostart.Check(store.is_autostart_enabled())
-        self.Bind(wx.EVT_MENU, self._on_toggle_autostart, item_autostart)
 
         menu.AppendSeparator()
 
@@ -251,10 +242,14 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             )
         menu.AppendSubMenu(lang_menu, i18n.t("语言"))
 
-        menu.AppendSeparator()
-
         item_about = menu.Append(_ID_ABOUT, i18n.t("关于"))
         self.Bind(wx.EVT_MENU, self._on_about, item_about)
+
+        menu.AppendSeparator()
+
+        item_autostart = menu.AppendCheckItem(_ID_AUTOSTART, i18n.t("开机自启动"))
+        item_autostart.Check(store.is_autostart_enabled())
+        self.Bind(wx.EVT_MENU, self._on_toggle_autostart, item_autostart)
 
         item_exit = menu.Append(_ID_EXIT, i18n.t("退出 HanDeck"))
         self.Bind(wx.EVT_MENU, lambda _e: self._on_exit(), item_exit)
@@ -412,18 +407,22 @@ class HanDeckTray(wx.adv.TaskBarIcon):
     # 菜单回调
     # ------------------------------------------------------------------ #
 
-    def _on_pair(self, method: str) -> None:
+    def _start_pair_session(self, method: str) -> pairing.PairingSession:
+        """开一次配对会话。窗口内切换扫码 / 口令也走这里，凭据口径只有一处。"""
+        return pairing.start(
+            method,
+            ip=store.get_local_ipv4(),
+            # 二维码 / 口令里必须放实际监听端口，否则 --port 临时覆盖时手机连不上。
+            port=self.runtime.effective_port,
+            name=store.get_server_name(),
+            mac=store.get_mac_address(),
+        )
+
+    def _on_pair(self, _event=None) -> None:
         from gui.qr_window import PairingWindow
 
         try:
-            session = pairing.start(
-                method,
-                ip=store.get_local_ipv4(),
-                # 二维码 / 口令里必须放实际监听端口，否则 --port 临时覆盖时手机连不上。
-                port=self.runtime.effective_port,
-                name=store.get_server_name(),
-                mac=store.get_mac_address(),
-            )
+            session = self._start_pair_session("qr")
         except Exception:
             logger.exception("开启配对会话失败")
             dialogs.show_error(i18n.t("无法生成配对信息，请查看日志。"))
@@ -436,7 +435,9 @@ class HanDeckTray(wx.adv.TaskBarIcon):
                 pass
             self._pair_window = None
 
-        self._pair_window = PairingWindow(wx.GetApp().GetTopWindow(), session)
+        self._pair_window = PairingWindow(
+            wx.GetApp().GetTopWindow(), session, start_session=self._start_pair_session
+        )
         self._pair_window.Bind(wx.EVT_CLOSE, self._on_pair_window_closed)
         self._pair_window.Show()
 

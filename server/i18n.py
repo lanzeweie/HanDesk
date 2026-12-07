@@ -37,8 +37,7 @@ _EN: dict[str, str] = {
     # ---------------- 托盘 ----------------
     "服务地址：{addr}": "Server: {addr}",
     "当前版本 {version}": "Version {version}",
-    "配对新手机（扫码）": "Pair new phone (QR code)",
-    "配对新手机（6 位口令）": "Pair new phone (6-digit PIN)",
+    "配对新手机": "Pair new phone",
     "开机自启动": "Start with Windows",
     "打开编辑器": "Open editor",
     "打开命令社区": "Open command hub",
@@ -66,7 +65,8 @@ _EN: dict[str, str] = {
     "数据目录：{path}": "Data folder: {path}",
     # ---------------- 配对窗口 ----------------
     "HanDeck · 添加手机": "HanDeck · Add phone",
-    "HanDeck · 6 位口令": "HanDeck · 6-digit PIN",
+    "扫码": "QR code",
+    "口令": "PIN",
     "用手机相机扫这张码": "Scan this with your phone camera",
     "手机上点「添加电脑」，把这个码扫进去就行":
         "Tap “Add computer” on the phone and scan this code.",
@@ -77,7 +77,7 @@ _EN: dict[str, str] = {
     "这张码 {seconds} 秒后失效": "This code expires in {seconds}s",
     "这串口令 {seconds} 秒后失效": "This PIN expires in {seconds}s",
     # ---------------- 关于 / 更新窗口 ----------------
-    "关于 HanDeck": "About HanDeck",
+    "关于 HanDeck · 涵涵轻控": "About HanDeck",
     "版权所有 © 涵涵大王": "© 涵涵大王. All rights reserved.",
     "联系邮箱": "Email",
     "微软商店": "Microsoft Store",

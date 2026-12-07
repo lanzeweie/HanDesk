@@ -1,7 +1,8 @@
 """配对窗口（非模态 wx.Frame）。
 
-扫码模式放一张二维码，口令模式放 6 个数字格：两种都不用再让用户抄随机码。
-窗口存活 60 秒，倒计时结束自动关闭并作废会话 —— 一次配对只换一次授权。
+一个窗口两个视图：顶部两个胶囊切换「扫码」与「口令」，扫码放二维码、口令放 6 个
+数字格。切换视图会重开一次会话，旧凭据立刻作废 —— 同一时刻只有一份凭据能换来授权。
+窗口存活 60 秒，倒计时结束自动关闭并作废会话。
 
 外观是浅灰底 + 白色圆角卡片，圆角与进度条都用 `wx.GraphicsContext` 自绘抗锯齿，
 不引入位图资源，也不依赖新依赖。
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import io
 import logging
+from typing import Callable
 
 import wx
 
@@ -23,11 +25,15 @@ import i18n
 logger = logging.getLogger(__name__)
 
 # 以下都是逻辑像素，实际尺寸经 theme.dp() 按当前屏幕 DPI 换算。
-_QR_PIXELS = 260
+_QR_PIXELS = 250
+_QR_MIN_PIXELS = 130  # 屏幕实在放不下时二维码缩到这个边长，再小手机就扫不动了
 _QR_CARD_PADDING = 16
 _WINDOW_WIDTH = 400
-_QR_WINDOW_HEIGHT = 500
-_PIN_WINDOW_HEIGHT = 340
+_WINDOW_HEIGHT = 540
+_SCREEN_MARGIN = 12  # 窗口与屏幕边缘至少留出的空隙
+_SEG_WIDTH = 196
+_SEG_HEIGHT = 34
+_SEG_INSET = 3  # 选中段与轨道之间的留白
 _DIGIT_WIDTH = 46
 _DIGIT_HEIGHT = 60
 _DIGIT_GAP = 8
@@ -101,6 +107,110 @@ class _Badge(wx.Control):
         )
 
 
+class _Segmented(wx.Control):
+    """两段胶囊切换（扫码 / 口令）。
+
+    选中段是强调色实底 + 白字，未选中段只有淡色文字：状态只靠底色表达，
+    不描边、不阴影。
+    """
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        options: list[tuple[str, str]],
+        *,
+        selected: str,
+        size: tuple[int, int],
+        radius: int,
+        font: wx.Font,
+        on_change: Callable[[str], None],
+        backdrop: str = theme.SURFACE,
+    ) -> None:
+        super().__init__(parent, style=wx.BORDER_NONE, size=wx.Size(*size))
+        self._options = options
+        self._selected = selected
+        self._radius = radius
+        self._font = font
+        self._on_change = on_change
+        self._backdrop = backdrop
+        self._hover = -1
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.SetBackgroundColour(backdrop)
+        self.SetFont(font)
+        self.SetMinSize(wx.Size(*size))
+        self.SetInitialSize(wx.Size(*size))
+        self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Bind(wx.EVT_LEFT_UP, self._on_left_up)
+        self.Bind(wx.EVT_MOTION, self._on_motion)
+        self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
+
+    def SetSelected(self, value: str) -> None:
+        if value == self._selected:
+            return
+        self._selected = value
+        self.Refresh()
+
+    def _segment_at(self, x: int) -> int:
+        index = 0 if x < self.GetSize().width // 2 else 1
+        return min(index, len(self._options) - 1)
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.PaintDC(self)
+        width, height = self.GetSize()
+        dc.SetBackground(wx.Brush(self._backdrop))
+        dc.Clear()
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is None:
+            return
+
+        gc.SetPen(wx.TRANSPARENT_PEN)
+        gc.SetBrush(wx.Brush(theme.BORDER_SOFT))
+        gc.DrawRoundedRectangle(0, 0, width, height, self._radius)
+
+        span = width / float(len(self._options))
+        inset = theme.dp(self, _SEG_INSET)
+        for index, (value, label) in enumerate(self._options):
+            left = index * span
+            if value == self._selected:
+                gc.SetBrush(wx.Brush(theme.ACCENT))
+                gc.DrawRoundedRectangle(
+                    left + inset,
+                    inset,
+                    span - inset * 2,
+                    height - inset * 2,
+                    (height - inset * 2) / 2.0,
+                )
+                ink = theme.BG
+            else:
+                ink = theme.TEXT if index == self._hover else theme.SUBTLE
+
+            gc.SetFont(self._font, ink)
+            text_width, text_height = gc.GetTextExtent(label)
+            gc.DrawText(
+                label,
+                left + (span - text_width) / 2.0,
+                (height - text_height) / 2.0,
+            )
+
+    def _on_motion(self, event: wx.MouseEvent) -> None:
+        index = self._segment_at(event.GetX())
+        if index != self._hover:
+            self._hover = index
+            self.Refresh()
+        event.Skip()
+
+    def _on_leave(self, _event: wx.MouseEvent) -> None:
+        if self._hover != -1:
+            self._hover = -1
+            self.Refresh()
+
+    def _on_left_up(self, event: wx.MouseEvent) -> None:
+        value = self._options[self._segment_at(event.GetX())][0]
+        if value != self._selected:
+            self._on_change(value)
+
+
 class _ThinBar(wx.Control):
     """极细的圆角倒计时进度条。"""
 
@@ -153,31 +263,53 @@ class _ThinBar(wx.Control):
 
 
 class PairingWindow(BaseFrame):
-    def __init__(self, parent: wx.Window | None, session: PairingSession):
-        is_qr = session.method == "qr"
-        height = _QR_WINDOW_HEIGHT if is_qr else _PIN_WINDOW_HEIGHT
+    def __init__(
+        self,
+        parent: wx.Window | None,
+        session: PairingSession,
+        *,
+        start_session: Callable[[str], PairingSession],
+    ) -> None:
         super().__init__(
             parent,
-            i18n.t("HanDeck · 添加手机") if is_qr else i18n.t("HanDeck · 6 位口令"),
-            (_WINDOW_WIDTH, height),
+            i18n.t("HanDeck · 添加手机"),
+            (_WINDOW_WIDTH, _WINDOW_HEIGHT),
             resizable=False,
             background=theme.SURFACE,
         )
         self.session = session
+        # 切换视图要换一份新凭据：会话由调用方（托盘）开，窗口只管显示。
+        self._start_session = start_session
         self._total_seconds = max(session.remaining, 1)
+        self._preferred_height = theme.dp(self, _WINDOW_HEIGHT)
+        self._qr_card: RoundedPanel | None = None
+        self._qr_bitmap: wx.StaticBitmap | None = None
+        self._qr_png = b""
+        self._qr_pixels = theme.dp(self, _QR_PIXELS)
 
         # 构造参数按物理像素给了初值，这里再按逻辑尺寸换算，避免高缩放下挤成一团。
-        self.SetClientSize(self.FromDIP(wx.Size(_WINDOW_WIDTH, height)))
+        self.SetClientSize(self.FromDIP(wx.Size(_WINDOW_WIDTH, _WINDOW_HEIGHT)))
         self.CentreOnScreen()
 
         panel = theme.style_panel(wx.Panel(self), colour=theme.SURFACE)
+        self._panel = panel
         root = wx.BoxSizer(wx.VERTICAL)
         pad = theme.dp(self, 28)
 
-        if is_qr:
-            self._build_qr_content(panel, root, pad)
-        else:
-            self._build_pin_content(panel, root, pad)
+        self._segments = _Segmented(
+            panel,
+            [("qr", i18n.t("扫码")), ("pin", i18n.t("口令"))],
+            selected=session.method,
+            size=(theme.dp(self, _SEG_WIDTH), theme.dp(self, _SEG_HEIGHT)),
+            radius=theme.dp(self, _SEG_HEIGHT) // 2,
+            font=theme.ui_font(10, bold=True),
+            on_change=self._on_switch,
+        )
+        root.Add(self._segments, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, pad)
+
+        # 内容区吃掉剩余高度，两种视图切换时窗口尺寸不动。
+        self._body = wx.BoxSizer(wx.VERTICAL)
+        root.Add(self._body, 1, wx.EXPAND)
 
         self._pill = _Badge(
             panel,
@@ -194,12 +326,14 @@ class PairingWindow(BaseFrame):
             track=theme.BORDER,
             fill=theme.ACCENT,
         )
-        root.AddStretchSpacer(1)
+        root.AddSpacer(theme.dp(self, 12))
         root.Add(self._pill, 0, wx.ALIGN_CENTER_HORIZONTAL)
         root.Add(self._bar, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, theme.dp(self, 8))
         root.AddSpacer(pad)
 
         panel.SetSizer(root)
+        self._build_body()
+        self._fit_to_screen()
         self._refresh_countdown()
 
         self._timer = wx.Timer(self)
@@ -208,15 +342,34 @@ class PairingWindow(BaseFrame):
         self.Bind(wx.EVT_CLOSE, self._on_close)
 
     # ------------------------------------------------------------------ #
+    # 内容区
+    # ------------------------------------------------------------------ #
 
-    def _build_qr_content(
-        self, panel: wx.Panel, root: wx.BoxSizer, pad: int
-    ) -> None:
+    def _build_body(self) -> None:
+        """按当前会话重画内容区。
+
+        切视图等于换一份凭据，旧控件整块丢掉重画：二维码要按新 URL 重新生成，
+        口令格也要换成新的 6 位数字，留着旧控件只会把两张凭据混在一个窗口里。
+        """
+        self._body.Clear(delete_windows=True)
+        self._qr_card = None
+        self._qr_bitmap = None
+        self._qr_pixels = theme.dp(self, _QR_PIXELS)
+
+        self._body.AddStretchSpacer(1)
+        if self.session.method == "qr":
+            self._build_qr_content(self._panel, self._body)
+        else:
+            self._build_pin_content(self._panel, self._body)
+        self._body.AddStretchSpacer(1)
+        self._panel.Layout()
+
+    def _build_qr_content(self, panel: wx.Window, root: wx.BoxSizer) -> None:
         heading = wx.StaticText(panel, label=i18n.t("用手机相机扫这张码"))
         theme.style_text(
             heading, size=15, colour=theme.TEXT, bold=True, background=theme.SURFACE
         )
-        root.Add(heading, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, pad)
+        root.Add(heading, 0, wx.ALIGN_CENTER_HORIZONTAL)
 
         subtitle = wx.StaticText(
             panel,
@@ -245,15 +398,12 @@ class PairingWindow(BaseFrame):
         try:
             from auth.pairing import qr_png_bytes
 
-            image = wx.Image(io.BytesIO(qr_png_bytes(self.session.qr_url or "")))
-            if not image.IsOk():
-                raise ValueError("二维码图片解码失败")
-            pixels = theme.dp(self, _QR_PIXELS)
-            # 二维码是纯黑白像素，必须用邻近插值：平滑插值会在模块边缘糊出灰边，扫不出来。
-            image = image.Scale(pixels, pixels, wx.IMAGE_QUALITY_NEAREST)
-            bitmap = wx.StaticBitmap(card, bitmap=wx.Bitmap(image))
+            self._qr_png = qr_png_bytes(self.session.qr_url or "")
+            bitmap = wx.StaticBitmap(card, bitmap=wx.Bitmap(self._qr_image(self._qr_pixels)))
             bitmap.SetBackgroundColour(theme.BG)
             card_inner.Add(bitmap, 0, wx.ALL, theme.dp(self, _QR_CARD_PADDING))
+            self._qr_card = card
+            self._qr_bitmap = bitmap
         except Exception:
             logger.exception("生成二维码失败")
             error = wx.StaticText(card, label=i18n.t("二维码生成失败，请查看日志"))
@@ -265,17 +415,15 @@ class PairingWindow(BaseFrame):
             card,
             0,
             wx.ALIGN_CENTER_HORIZONTAL | wx.TOP,
-            theme.dp(self, 22),
+            theme.dp(self, 20),
         )
 
-    def _build_pin_content(
-        self, panel: wx.Panel, root: wx.BoxSizer, pad: int
-    ) -> None:
+    def _build_pin_content(self, panel: wx.Window, root: wx.BoxSizer) -> None:
         heading = wx.StaticText(panel, label=i18n.t("在手机上输入这 6 位数字"))
         theme.style_text(
             heading, size=15, colour=theme.TEXT, bold=True, background=theme.SURFACE
         )
-        root.Add(heading, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, pad)
+        root.Add(heading, 0, wx.ALIGN_CENTER_HORIZONTAL)
 
         digits = (self.session.pin or "------")[:6]
         row = wx.BoxSizer(wx.HORIZONTAL)
@@ -318,6 +466,100 @@ class PairingWindow(BaseFrame):
             wx.ALIGN_CENTER_HORIZONTAL | wx.TOP,
             theme.dp(self, 20),
         )
+
+    def _on_switch(self, method: str) -> None:
+        """换一种凭据：先把新会话开起来，成功了才动界面。"""
+        if method == self.session.method:
+            return
+        try:
+            session = self._start_session(method)
+        except Exception:
+            logger.exception("切换配对方式失败")
+            return
+        self.session = session
+        self._total_seconds = max(session.remaining, 1)
+        self._segments.SetSelected(session.method)
+        self._build_body()
+        self._fit_qr_to_height()
+        self._refresh_countdown()
+
+    # ------------------------------------------------------------------ #
+    # 尺寸自适应
+    # ------------------------------------------------------------------ #
+
+    def _qr_image(self, pixels: int) -> wx.Image:
+        """按目标边长重出二维码位图。
+
+        二维码是纯黑白像素，必须用邻近插值：平滑插值会在模块边缘糊出灰边，扫不出来。
+        """
+        image = wx.Image(io.BytesIO(self._qr_png))
+        if not image.IsOk():
+            raise ValueError("二维码图片解码失败")
+        return image.Scale(pixels, pixels, wx.IMAGE_QUALITY_NEAREST)
+
+    def _resize_qr(self, pixels: int) -> None:
+        if self._qr_bitmap is None or pixels == self._qr_pixels:
+            return
+        self._qr_pixels = pixels
+        bitmap = wx.Bitmap(self._qr_image(pixels))
+        self._qr_bitmap.SetBitmap(bitmap)
+        self._qr_bitmap.SetMinSize(bitmap.GetSize())
+        self._qr_bitmap.InvalidateBestSize()
+
+        card = self._qr_card
+        if card is not None:
+            # 卡片尺寸自己钉死：光靠 sizer.Fit() 会被上下两层缓存的 best size 挡住。
+            face = pixels + theme.dp(self, _QR_CARD_PADDING) * 2
+            card.SetMinSize(wx.Size(face, face))
+            card.SetSize(wx.Size(face, face))
+            card.InvalidateBestSize()
+
+    def _fit_qr_to_height(self) -> None:
+        """内容超出客户区时只收二维码，收到下限为止。"""
+        if self._qr_bitmap is None:
+            return
+        self._panel.InvalidateBestSize()
+        overflow = self._panel.GetBestSize().height - self.GetClientSize().height
+        if overflow <= 0:
+            return
+        self._resize_qr(
+            max(
+                self._qr_pixels - overflow,
+                theme.dp(self, _QR_MIN_PIXELS),
+            )
+        )
+        self._panel.InvalidateBestSize()
+
+    def _work_area(self) -> wx.Rect:
+        """窗口所在显示器的可用区域，已经扣掉任务栏。"""
+        index = wx.Display.GetFromWindow(self)
+        if not 0 <= index < wx.Display.GetCount():
+            index = 0
+        return wx.Display(index).GetClientArea()
+
+    def _fit_to_screen(self) -> None:
+        """窗口就用设计尺寸，装不下的空间由二维码自己让出来。
+
+        高缩放下字体和边距一起放大，内容常常比 540 DIP 更高；但窗口跟着内容长高，
+        就会比设计稿大一圈。所以窗口尺寸只取设计值（屏幕实在放不下时才收），
+        内容溢出时只收二维码，二维码缩到下限为止。
+        """
+        work = self._work_area()
+        margin = theme.dp(self, _SCREEN_MARGIN)
+        chrome = max(self.GetSize().height - self.GetClientSize().height, 0)
+        width = min(
+            theme.dp(self, _WINDOW_WIDTH),
+            max(work.width - margin * 2, theme.dp(self, 200)),
+        )
+        height = min(
+            self._preferred_height,
+            max(work.height - chrome - margin, theme.dp(self, 200)),
+        )
+
+        self.SetClientSize(wx.Size(width, height))
+        self._panel.SetSize(self.GetClientSize())
+        self._fit_qr_to_height()
+        self.CentreOnScreen()
 
     # ------------------------------------------------------------------ #
 

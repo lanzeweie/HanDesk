@@ -27,7 +27,9 @@ class AboutDialog(wx.Dialog):
         *,
         store_url: str,
     ) -> None:
-        super().__init__(parent, title=i18n.t("关于 HanDeck"), style=wx.DEFAULT_DIALOG_STYLE)
+        super().__init__(
+            parent, title=i18n.t("关于 HanDeck · 涵涵轻控"), style=wx.DEFAULT_DIALOG_STYLE
+        )
         theme.style_window(self)
         theme.apply_caption_colours(self, background=theme.BG)
 
