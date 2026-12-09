@@ -109,7 +109,7 @@
                             </button>
                         </div>
 
-                        <div class="field field-color">
+                        <div class="field field-color" id="field-color">
                             <span class="label" data-help="图标底色，手机卡片的整体色调跟着它走。从预设里挑一个，或者切到自定义调色相和亮度。" data-i18n-help data-i18n>颜色</span>
                             <details class="color-dropdown" id="f-accent-dropdown">
                                 <summary class="icon-trigger color-trigger">
@@ -228,8 +228,25 @@
 </main>
 
 <div class="icon-pop hidden" id="icon-pop">
-    <input class="input" id="icon-search" placeholder="搜图标：锁、音量、显示器" data-i18n-placeholder />
-    <div class="icon-grid-scroll" id="icon-groups"></div>
+    <div class="segmented full icon-pop-tabs" id="icon-pop-tabs">
+        <button type="button" data-value="builtin" class="active" data-i18n>内置图标</button>
+        <button type="button" data-value="url" data-i18n>图片链接</button>
+    </div>
+    <div class="icon-pop-panel" id="icon-panel-builtin">
+        <input class="input" id="icon-search" placeholder="搜图标：锁、音量、显示器" data-i18n-placeholder />
+        <div class="icon-grid-scroll" id="icon-groups"></div>
+    </div>
+    <div class="icon-pop-panel hidden" id="icon-panel-url">
+        <input class="input" id="icon-url-input" type="url" spellcheck="false" maxlength="512"
+               placeholder="https://example.com/icon.png" />
+        <div class="icon-url-preview-row">
+            <span class="icon-url-box" id="icon-url-preview"></span>
+            <span class="icon-url-hint" id="icon-url-hint" data-i18n>输入 http(s) 图片链接，自带色彩不叠加底色</span>
+        </div>
+        <div class="icon-url-actions">
+            <button class="btn btn-primary" id="icon-url-apply" type="button" data-i18n>使用这个图标</button>
+        </div>
+    </div>
 </div>
 
 <div class="modal hidden" id="devices-modal">

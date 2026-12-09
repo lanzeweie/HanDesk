@@ -52,6 +52,18 @@
             'The icon shown on the phone. Browse by group or search by name.',
         '闪电': 'Bolt',
         '换一个': 'Change',
+        '内置图标': 'Built-in',
+        '图片链接': 'Image URL',
+        '自定义图片': 'Custom image',
+        '输入 http(s) 图片链接，自带色彩不叠加底色':
+            'Enter an http(s) image URL. Shown in original colours without a tint background.',
+        '使用这个图标': 'Use this icon',
+        '请输入有效的 http:// 或 https:// 图片链接':
+            'Enter a valid http:// or https:// image URL',
+        '图片加载失败，请检查链接是否可访问':
+            'Failed to load image. Check if the URL is accessible.',
+        '图片可用': 'Image ready',
+        '正在加载预览…': 'Loading preview…',
         '颜色': 'Colour',
         '图标底色，手机卡片的整体色调跟着它走。从预设里挑一个，或者切到自定义调色相和亮度。':
             'Icon background — the whole card picks up this tint. Pick a preset, or switch to custom and adjust hue and lightness.',

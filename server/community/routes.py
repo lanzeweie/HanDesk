@@ -316,7 +316,7 @@ async def import_command(request: Request) -> JSONResponse:
         "action_id": action_id,
         "title": title,
         "subtitle": subtitle.strip(),
-        "icon": _text(payload.get("icon")),  # store 用固定的字符集校验，不合法会落 circle
+        "icon": _text(payload.get("icon")),  # store 校验内置图标名或 http(s) 链接，不合法会落 circle
         "accent": _accent(payload),
         "type": card["type"],
         "span": card["span"],

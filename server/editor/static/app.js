@@ -51,6 +51,21 @@
 
     // ------------------------------------------------------------------ 工具
 
+    const ICON_NAME_RE = /^[a-z0-9-]{1,32}$/;
+    const ICON_URL_RE = /^https?:\/\/[^\s"'<>]+$/i;
+    const ICON_URL_MAX = 512;
+
+    function isIconUrl(value) {
+        const s = String(value || '').trim();
+        return s.length > 0 && s.length <= ICON_URL_MAX && ICON_URL_RE.test(s);
+    }
+
+    function normalizeIcon(value) {
+        const s = String(value || '').trim();
+        if (ICON_NAME_RE.test(s) || isIconUrl(s)) return s;
+        return 'circle';
+    }
+
     function icon(name, cls) {
         const body = SVG[name] || SVG.circle || '';
         return (
@@ -58,6 +73,26 @@
             'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ' +
             'aria-hidden="true">' + body + '</svg>'
         );
+    }
+
+    function iconMarkup(value, cls) {
+        const s = String(value || '').trim();
+        if (isIconUrl(s)) {
+            return (
+                '<img class="custom-icon-img' + (cls ? ' ' + cls : '') + '" src="' + esc(s) +
+                '" alt="" referrerpolicy="no-referrer" decoding="async"' +
+                ' onerror="this.style.display=\'none\';if(this.nextElementSibling)this.nextElementSibling.style.display=\'\'" />' +
+                '<svg class="i' + (cls ? ' ' + cls : '') + '" style="display:none" viewBox="0 0 24 24" fill="none" ' +
+                'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ' +
+                'aria-hidden="true">' + (SVG.circle || '') + '</svg>'
+            );
+        }
+        return icon(s, cls);
+    }
+
+    function iconLabelText(value) {
+        if (isIconUrl(value)) return T('自定义图片');
+        return ICON_LABEL[value] || T('未选择');
     }
 
     function esc(text) {
@@ -186,7 +221,8 @@
             '<div class="row' + (item.action_id === state.selectedId ? ' active' : '') + '" ' +
             'data-id="' + esc(item.action_id) + '">' +
             '<span class="row-grip">' + icon('grip-vertical') + '</span>' +
-            '<span class="row-icon" ' + toneVars(item) + '>' + icon(item.icon) + '</span>' +
+            '<span class="row-icon' + (isIconUrl(item.icon) ? ' is-custom' : '') + '"' +
+            (isIconUrl(item.icon) ? '' : ' ' + toneVars(item)) + '>' + iconMarkup(item.icon) + '</span>' +
             '<span class="row-main">' +
             '  <span class="row-title">' + esc(item.title || T('未命名')) + '</span>' +
             '  <span class="row-sub">' + esc(item.subtitle || T('没有说明')) + '</span>' +
@@ -291,7 +327,8 @@
         return (
             '<div class="card' + (wide ? ' wide' : '') + (picked ? ' picked' : '') + '">' +
             '<div class="card-top">' +
-            '  <span class="card-icon" ' + toneVars(item) + '>' + icon(item.icon) + '</span>' +
+            '  <span class="card-icon' + (isIconUrl(item.icon) ? ' is-custom' : '') + '"' +
+            (isIconUrl(item.icon) ? '' : ' ' + toneVars(item)) + '>' + iconMarkup(item.icon) + '</span>' +
             corner +
             '</div>' +
             '<div>' +
@@ -332,8 +369,8 @@
         $('f-subtitle').value = clampText(item.subtitle || '', LIMITS.subtitle);
         paintCount('f-title', LIMITS.title);
         paintCount('f-subtitle', LIMITS.subtitle);
-        $('icon-name').textContent = ICON_LABEL[item.icon] || T('未选择');
-        $('icon-preview').innerHTML = icon(item.icon);
+        $('icon-name').textContent = iconLabelText(item.icon);
+        $('icon-preview').innerHTML = iconMarkup(item.icon);
         applyAccent(item);
 
         syncAccentPicker(item);
@@ -550,9 +587,11 @@
             wrap.addEventListener('toggle', () => {
                 if (wrap.open) placePopover();
             });
-            // 滚动或缩放时收起，浮层不会跟着漂
-            window.addEventListener('scroll', () => {
-                if (wrap.open) wrap.open = false;
+            // 滚动或缩放时收起，浮层不会跟着漂；浮层内部滚动不关
+            window.addEventListener('scroll', (event) => {
+                if (!wrap.open) return;
+                if (event.target === wrap || (event.target instanceof Node && wrap.contains(event.target))) return;
+                wrap.open = false;
             }, true);
             window.addEventListener('resize', () => {
                 if (wrap.open) wrap.open = false;
@@ -569,8 +608,20 @@
     }
 
     function applyAccent(item) {
-        const hex = accentHex(item);
+        const custom = isIconUrl(item.icon);
+        const colorField = $('field-color');
+        if (colorField) colorField.classList.toggle('hidden', custom);
+        const dropdown = $('f-accent-dropdown');
+        if (custom && dropdown) dropdown.open = false;
+
         const preview = $('icon-preview');
+        if (custom) {
+            preview.className = 'icon-preview is-custom';
+            preview.style.removeProperty('--tone');
+            preview.style.background = '';
+            return;
+        }
+        const hex = accentHex(item);
         preview.className = 'icon-preview';
         preview.style.setProperty('--tone', hex);
         preview.style.background = hexToSoft(hex);
@@ -1056,7 +1107,7 @@
             action_id: item.action_id,
             title: clampText((item.title || '').trim(), LIMITS.title) || T('未命名'),
             subtitle: clampText((item.subtitle || '').trim(), LIMITS.subtitle),
-            icon: item.icon || 'circle',
+            icon: normalizeIcon(item.icon),
             accent: tone(item),
             type: kind,
             span: item.span === 2 ? 2 : 1,
@@ -1185,6 +1236,7 @@
         const payload = sanitize(item);
         delete payload.action_id;
         delete payload._handler;
+        if (isIconUrl(payload.icon)) delete payload.accent;
         try {
             await copyText(JSON.stringify(payload, null, 2));
             toast(T('已复制「{name}」，粘到命令社区就行', { name: item.title || T('未命名') }));
@@ -1234,6 +1286,7 @@
         });
         item.title = clampText(String(item.title).trim(), LIMITS.title);
         item.subtitle = clampText(String(item.subtitle || '').trim(), LIMITS.subtitle);
+        item.icon = normalizeIcon(item.icon);
         const type = String(item.type || 'button').toLowerCase();
         item.type = ['button', 'toggle', 'slider'].indexOf(type) >= 0 ? type : 'button';
         item.span = Number(item.span) === 2 ? 2 : 1;
@@ -1399,13 +1452,80 @@
         renderPreview();
     }
 
-    function openIconPop() {
-        const pop = $('icon-pop');
-        const trigger = $('icon-trigger').getBoundingClientRect();
-        pop.classList.remove('hidden');
-        $('icon-search').value = '';
-        renderIconGroups('');
+    let iconUrlPreviewToken = 0;
 
+    function switchIconTab(tab) {
+        const isUrl = tab === 'url';
+        paintSegmented('icon-pop-tabs', isUrl ? 'url' : 'builtin');
+        $('icon-panel-builtin').classList.toggle('hidden', isUrl);
+        $('icon-panel-url').classList.toggle('hidden', !isUrl);
+        placeIconPop();
+        if (isUrl) {
+            setTimeout(() => $('icon-url-input').focus(), 30);
+        } else {
+            setTimeout(() => $('icon-search').focus(), 30);
+        }
+    }
+
+    function previewIconUrl(raw) {
+        const url = String(raw || '').trim();
+        const box = $('icon-url-preview');
+        const hint = $('icon-url-hint');
+        const applyBtn = $('icon-url-apply');
+        hint.classList.remove('is-error');
+        iconUrlPreviewToken += 1;
+        const token = iconUrlPreviewToken;
+
+        if (!url) {
+            box.innerHTML = icon('link');
+            hint.textContent = T('输入 http(s) 图片链接，自带色彩不叠加底色');
+            applyBtn.disabled = true;
+            return;
+        }
+        if (!isIconUrl(url)) {
+            box.innerHTML = icon('x');
+            hint.textContent = T('请输入有效的 http:// 或 https:// 图片链接');
+            hint.classList.add('is-error');
+            applyBtn.disabled = true;
+            return;
+        }
+
+        applyBtn.disabled = false;
+        hint.textContent = T('正在加载预览…');
+        const img = document.createElement('img');
+        img.className = 'custom-icon-img';
+        img.alt = '';
+        img.referrerPolicy = 'no-referrer';
+        img.onload = () => {
+            if (token !== iconUrlPreviewToken) return;
+            hint.textContent = T('图片可用');
+            hint.classList.remove('is-error');
+        };
+        img.onerror = () => {
+            if (token !== iconUrlPreviewToken) return;
+            box.innerHTML = icon('x');
+            hint.textContent = T('图片加载失败，请检查链接是否可访问');
+            hint.classList.add('is-error');
+        };
+        box.innerHTML = '';
+        box.appendChild(img);
+        img.src = url;
+    }
+
+    function applyIconUrl() {
+        const url = String($('icon-url-input').value || '').trim();
+        if (!isIconUrl(url)) {
+            toast(T('请输入有效的 http:// 或 https:// 图片链接'));
+            $('icon-url-input').focus();
+            return;
+        }
+        pickIcon(url);
+    }
+
+    function placeIconPop() {
+        const pop = $('icon-pop');
+        if (pop.classList.contains('hidden')) return;
+        const trigger = $('icon-trigger').getBoundingClientRect();
         const box = pop.getBoundingClientRect();
         let left = trigger.left;
         let top = trigger.bottom + 10;
@@ -1413,8 +1533,18 @@
         if (top + box.height > window.innerHeight - 16) top = trigger.top - box.height - 10;
         pop.style.left = Math.max(16, Math.round(left)) + 'px';
         pop.style.top = Math.max(16, Math.round(top)) + 'px';
+    }
 
-        setTimeout(() => $('icon-search').focus(), 30);
+    function openIconPop() {
+        const pop = $('icon-pop');
+        const item = current();
+        const isUrl = item && isIconUrl(item.icon);
+        pop.classList.remove('hidden');
+        $('icon-search').value = '';
+        renderIconGroups('');
+        $('icon-url-input').value = isUrl ? item.icon : '';
+        previewIconUrl($('icon-url-input').value);
+        switchIconTab(isUrl ? 'url' : 'builtin');
     }
 
     function closeIconPop() {
@@ -1639,8 +1769,29 @@
         // 图标
         $('icon-trigger').addEventListener('click', openIconPop);
         $('icon-search').addEventListener('input', (event) => renderIconGroups(event.target.value));
-        window.addEventListener('scroll', () => {
-            if (!$('icon-pop').classList.contains('hidden')) closeIconPop();
+        $('icon-pop-tabs').addEventListener('click', (event) => {
+            const btn = event.target.closest('button[data-value]');
+            if (btn) switchIconTab(btn.dataset.value);
+        });
+        let iconUrlTimer = null;
+        $('icon-url-input').addEventListener('input', (event) => {
+            clearTimeout(iconUrlTimer);
+            const value = event.target.value;
+            iconUrlTimer = setTimeout(() => previewIconUrl(value), 220);
+        });
+        $('icon-url-input').addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                applyIconUrl();
+            }
+        });
+        $('icon-url-apply').addEventListener('click', applyIconUrl);
+        window.addEventListener('scroll', (event) => {
+            const pop = $('icon-pop');
+            if (pop.classList.contains('hidden')) return;
+            // 弹窗内部滚动（滚轮或拖动滚动条）不能关掉弹窗
+            if (event.target === pop || (event.target instanceof Node && pop.contains(event.target))) return;
+            closeIconPop();
         }, true);
         window.addEventListener('resize', closeIconPop);
         document.addEventListener('click', (event) => {

@@ -22,6 +22,7 @@ import tempfile
 import threading
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 import psutil
 
@@ -397,6 +398,25 @@ def touch_device(device_id: str) -> None:
         save_devices(devices)
 
 
+_ICON_NAME_RE = re.compile(r"^[a-z0-9-]{1,32}$")
+_ICON_URL_MAX = 512
+_ICON_URL_FORBIDDEN = re.compile(r'[\s"\'<>\x00-\x1f\x7f]')
+
+
+def _normalize_icon(value: Any) -> str:
+    """校验图标：允许内置图标名（[a-z0-9-]）或 http(s) 图片链接，其余一律落 circle。"""
+    icon = str(value or "").strip()
+    if not icon:
+        return "circle"
+    if _ICON_NAME_RE.fullmatch(icon):
+        return icon
+    if len(icon) <= _ICON_URL_MAX and not _ICON_URL_FORBIDDEN.search(icon):
+        parts = urlsplit(icon)
+        if parts.scheme.lower() in ("http", "https") and parts.netloc:
+            return icon
+    return "circle"
+
+
 def _normalize_order_item(item: Any) -> dict[str, Any] | None:
     if not isinstance(item, dict):
         return None
@@ -407,10 +427,8 @@ def _normalize_order_item(item: Any) -> dict[str, Any] | None:
     normalized["action_id"] = action_id
     normalized["title"] = str(item.get("title") or action_id)
     normalized["subtitle"] = str(item.get("subtitle") or "")
-    # icon 会进手机端的 HTML 属性（data-lucide="${item.icon}"），这里必须收成固定字符集，
-    # 否则存进去什么就原样下发什么，等于把 HTML 注入的口子开在数据层。
-    icon = str(item.get("icon") or "").strip()
-    normalized["icon"] = icon if re.fullmatch(r"[a-z0-9-]{1,32}", icon) else "circle"
+    # icon 会进手机端的 HTML 属性或 img src，只放行内置图标名和安全的 http(s) 链接。
+    normalized["icon"] = _normalize_icon(item.get("icon"))
     # accent 会拼进手机端的 style 变量（--tone-rgb），只放行四个预设名和 #rrggbb，
     # 否则存进去什么就原样下发什么，等于把 CSS / HTML 注入的口子开在数据层。
     accent = str(item.get("accent") or "").strip().lower()

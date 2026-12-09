@@ -997,6 +997,23 @@ body.dragging {
     color: var(--tone);
     font-size: 20px;
     flex: none;
+    overflow: hidden;
+}
+
+.row-icon.is-custom,
+.card-icon.is-custom,
+.icon-preview.is-custom {
+    background: transparent;
+    color: var(--sub);
+    overflow: hidden;
+}
+
+.custom-icon-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    border-radius: inherit;
 }
 
 .icon-name {
@@ -1030,15 +1047,63 @@ body.dragging {
     animation: fade-in 0.16s ease;
 }
 
+.icon-pop-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    flex: 1;
+}
+
 .icon-pop .input {
     height: 42px;
     border-radius: 12px;
     font-size: 14px;
+    flex: none;
 }
 
 .icon-grid-scroll {
     overflow-y: auto;
     padding-right: 4px;
+    min-height: 0;
+    flex: 1;
+}
+
+.icon-url-preview-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 13px;
+    background: #f5f6f9;
+}
+
+.icon-url-box {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: #fff;
+    border: 1px solid var(--border);
+    display: grid;
+    place-items: center;
+    color: var(--sub);
+    flex: none;
+    overflow: hidden;
+}
+
+.icon-url-hint {
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--sub);
+}
+
+.icon-url-hint.is-error {
+    color: var(--red, #ff3b30);
+}
+
+.icon-url-actions {
+    display: flex;
+    justify-content: flex-end;
 }
 
 .icon-group-name {
