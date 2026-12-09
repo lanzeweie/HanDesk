@@ -55,7 +55,7 @@ DEVICES_PATH = os.path.join(DATA_DIR, "devices.json")
 ORDERLIST_PATH = os.path.join(DATA_DIR, "orderlist.json")
 COMMUNITY_PATH = os.path.join(DATA_DIR, "community.json")
 
-SERVER_VERSION = "2.2.3"
+SERVER_VERSION = "3.0.0"
 DEFAULT_PORT = 5202
 
 # 指令社区是公开的静态站点：自己配好的卡片导出成一段 JSON 贴上去，
@@ -565,11 +565,16 @@ def _migrate_legacy_data() -> None:
         logger.warning("迁移旧数据目录失败: %s", exc)
 
 
-def init() -> None:
-    """首次启动补齐数据目录与三份默认 JSON。已存在的文件绝不覆盖。"""
+def init() -> bool:
+    """首次启动补齐数据目录与三份默认 JSON，返回本次是否新建了 id.json。
+
+    返回值就是「这台机器第一次跑 HanDeck」的判据：id.json 在不在本身就是
+    持久化下来的事实，不用另加标记字段。已存在的文件绝不覆盖。
+    """
     _migrate_legacy_data()
     os.makedirs(DATA_DIR, exist_ok=True)
-    if not os.path.exists(ID_PATH):
+    first_run = not os.path.exists(ID_PATH)
+    if first_run:
         write_json(ID_PATH, _default_identity())
         logger.info("已创建默认 %s", ID_PATH)
     if not os.path.exists(DEVICES_PATH):
@@ -580,3 +585,4 @@ def init() -> None:
     if not isinstance(read_json(ORDERLIST_PATH, None), list):
         write_json(ORDERLIST_PATH, DEFAULT_ORDERLIST)
         logger.info("已创建默认 %s", ORDERLIST_PATH)
+    return first_run

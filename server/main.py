@@ -86,6 +86,24 @@ def _notify_already_running(silent: bool) -> None:
         print(message)
 
 
+def _has_package_identity() -> bool:
+    """当前进程是否跑在 MSIX 包内（商店安装版）。
+
+    包身份下点 HanDeck 发出的系统通知，Windows 会把它当成「激活应用」再拉起
+    一个实例，即使应用已经处理过 NIN_BALLOONUSERCLICK（WindowsAppSDK #6031，
+    系统侧行为，应用拦不住）。这种重复启动必须静默退出，否则用户点一下通知
+    就等于又启动了一次程序。
+    """
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        length = ctypes.c_uint32(0)
+        # 传空缓冲区：有包身份返回 ERROR_INSUFFICIENT_BUFFER(122)，
+        # 没有则返回 APPMODEL_ERROR_NO_PACKAGE(15700)。
+        return kernel32.GetCurrentPackageFullName(ctypes.byref(length), None) != 15700
+    except (AttributeError, OSError):
+        return False
+
+
 # --------------------------------------------------------------------------- #
 # 日志
 # --------------------------------------------------------------------------- #
@@ -462,10 +480,14 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = SingleInstanceLock(MUTEX_NAME_HEADLESS if args.headless else MUTEX_NAME)
     if not lock.acquire():
+        # 包内重复启动基本都是点系统通知时被 Windows 当成「激活应用」拉起来的，
+        # 用户要的是点了没反应，所以不弹提示直接退出。
+        if not args.headless and _has_package_identity():
+            return 0
         _notify_already_running(args.headless)
         return 0
 
-    store.init()
+    first_run = store.init()
     setup_logging(
         with_console=args.headless or not store.FROZEN,
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -526,6 +548,9 @@ def main(argv: list[str] | None = None) -> int:
     tray = HanDeckTray(_runtime, on_exit=lambda: _perform_shutdown(lock, tray, wx_app))
     _gui_bridge.tray = tray
     _gui_bridge.app = wx_app
+    # 第一次跑起来时提一嘴开机自启；等主循环跑起来再弹，气泡才有地方落。
+    if first_run and not store.is_autostart_enabled():
+        wx.CallLater(2000, tray.suggest_autostart)
     # 社区一键导入要问过用户才落盘；headless 不注册，按同意处理。
     community_routes.set_confirm_hook(_confirm_import)
 

@@ -63,6 +63,9 @@ _EN: dict[str, str] = {
     "写入注册表失败，可能被安全软件拦截。":
         "Could not write the registry entry — a security tool may be blocking it.",
     "数据目录：{path}": "Data folder: {path}",
+    "HanDeck 已在后台运行": "HanDeck is running in the background",
+    "右键托盘图标可以勾选「开机自启动」，下次开机它自己就起来了。":
+        "Right-click the tray icon and tick “Start with Windows” so it starts on its own next time.",
     # ---------------- 配对窗口 ----------------
     "HanDeck · 添加手机": "HanDeck · Add phone",
     "扫码": "QR code",

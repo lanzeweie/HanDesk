@@ -489,6 +489,19 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         except Exception:
             logger.exception("任务栏气泡通知失败")
 
+    def suggest_autostart(self) -> None:
+        """首次启动提一嘴开机自启。
+
+        不带 `action`：气泡动作槽只有一个（`_balloon_action`），启动 5 秒后的
+        更新通知也在抢它，两条一起弹会让点击落到别的动作上。用户点这颗气泡只是
+        关掉，真正的入口始终是托盘右键里的勾选项。
+        """
+        self._balloon(
+            i18n.t("HanDeck 已在后台运行"),
+            i18n.t("右键托盘图标可以勾选「开机自启动」，下次开机它自己就起来了。"),
+            msec=10000,
+        )
+
     def _on_pair_failed(self, reason: str) -> None:
         self._balloon(
             i18n.t("HanDeck 配对新设备"),
