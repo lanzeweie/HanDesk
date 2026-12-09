@@ -5,7 +5,13 @@
 
 <h1 align="center">涵涵轻控 · HanDeck</h1>
 
-<p align="center">人在床上，电脑在床下。不用起身，顺手就能把电脑调好。</p>
+<p align="center">把复杂的命令变成一个快捷入口</p>
+
+<video src="https://github.com/user-attachments/assets/f2e543e1-0770-443f-8528-1ddd103616a6" controls="controls"></video>
+
+<p align="center">
+  <sub>1 分钟功能演示 · <a href="https://www.bilibili.com/video/BV1ALCvzwEH5">前往哔哩哔哩观看高清版 ↗</a></sub>
+</p>
 
 <p align="center">
   <a href="https://github.com/lanzeweie/HanDesk"><img src="https://img.shields.io/badge/GitHub-%E6%9C%8D%E5%8A%A1%E7%AB%AF-181717?logo=github&logoColor=white" alt="GitHub 服务端"></a>
