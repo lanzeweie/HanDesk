@@ -13,7 +13,7 @@ import logging
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 
 from config import store
@@ -242,7 +242,7 @@ def _reannounce_mdns() -> None:
 
 
 @router.put("/api/identity")
-async def put_identity(request: Request) -> dict:
+async def put_identity(request: Request, background: BackgroundTasks) -> dict:
     netguard.require_local(request, _LOCAL_ONLY)
     if request.headers.get(_EDITOR_HEADER) != "1":
         raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
@@ -257,7 +257,6 @@ async def put_identity(request: Request) -> dict:
 
     store.save_identity({"name": name})
     logger.info("设备名改为「%s」", name)
-    await asyncio.to_thread(_reannounce_mdns)
 
     # 已经连着的手机不会重连，也就收不到新的 AUTH_OK：主动推一帧，顶栏立刻跟着改。
     try:
@@ -266,6 +265,10 @@ async def put_identity(request: Request) -> dict:
         ws_handler.push_server_info()
     except Exception:  # pragma: no cover - 推送失败不影响改名
         pass
+
+    # 重播 mDNS 要几百毫秒，放到回执之后：输入框失焦到名字上屏不该等广播。
+    # 局域网里别人还没听到新名字是几秒内自愈的事，网页卡住是当场就恼人的事。
+    background.add_task(_reannounce_mdns)
 
     return {"name": store.get_server_name()}
 

@@ -2091,20 +2091,30 @@
 
     // ------------------------------------------------------------ 设备名
 
+    // 服务端改名要重播 mDNS，回执可能几百毫秒才到；界面先按用户敲的名字上屏，拿到回执再对齐。
+    // confirmedName 是服务端确实收下的那个名字，改名失败时拿它回退。
+    let confirmedName = '';
+    // 手快的用户可能连着改两次：只认最后一次请求的结果，别让先跑的旧回执盖掉新输入。
+    let nameSaveToken = 0;
+
     function showName(text) {
         $('brand-name').textContent = text || T('本机');
     }
 
     async function saveName(name) {
-        const previous = state.serverName || '';
         $('name-input').classList.add('hidden');
         $('name-btn').classList.remove('hidden');
 
-        if (!name || name === previous) {
-            showName(previous);
+        if (!name || name === state.serverName) {
+            showName(state.serverName || confirmedName);
             return;
         }
 
+        state.serverName = name;
+        showName(name);
+        renderPreview();
+
+        const token = ++nameSaveToken;
         try {
             const response = await fetch(API.identity, {
                 method: 'PUT',
@@ -2113,12 +2123,18 @@
             });
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.detail || ('HTTP ' + response.status));
+            // 服务端已经改完了，这个事实与「界面该不该用它」无关，先在令牌判断之前记下来。
+            confirmedName = data.name;
+            if (token !== nameSaveToken) return;
             state.serverName = data.name;
             showName(data.name);
             renderPreview();
             toast(T('设备名改成「{name}」', { name: data.name }));
         } catch (error) {
-            showName(previous);
+            if (token !== nameSaveToken) return;
+            state.serverName = confirmedName;
+            showName(confirmedName);
+            renderPreview();
             toast(T('改名失败：{error}', { error: error.message || error }));
         }
     }
@@ -2179,6 +2195,7 @@
             const data = await response.json();
             state.items = (data.items || []).map((item) => Object.assign({}, item));
             state.serverName = data.server_name || '';
+            confirmedName = state.serverName;
             state.communityUrl = data.community_url || '';
             state.selectedId = state.items.length ? state.items[0].action_id : null;
             showName(state.serverName);
