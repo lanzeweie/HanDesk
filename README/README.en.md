@@ -56,7 +56,7 @@ Headless mode, for protocol work without the tray:
 
 ```powershell
 .\.venv\Scripts\python.exe server\main.py --headless --port 5299
-.\.venv\Scripts\python.exe server\main.py --headless --port 5299 --pair pin   # also print pairing credentials
+.\.venv\Scripts\python.exe server\main.py --headless --port 5299 --pair qr   # with a custom port only QR pairing works; prints the QR link
 ```
 
 ### Debug the client in a browser
@@ -81,7 +81,7 @@ Serve the static client, then open it on the PC (`http://127.0.0.1:8123/`) or on
   ```
 
 - **IP address**: use the real Ethernet or Wi-Fi LAN address (`192.168.x.x`), not a VPN adapter.
-- **Port conflict**: an older build may still hold 5202. Exit it completely, or pick another port with `--port`.
+- **Port conflict**: an older build may still hold 5202. Exit it completely. `--port` is for temporary debugging only — **changing the port is strongly discouraged**: PIN pairing on the phone always dials 5202, so only QR pairing would keep working, and every firewall rule and the address saved on already-paired phones would stop matching.
 - **Logs**: `%LOCALAPPDATA%\HanDeck\handeck.log` (5 MB × 3 rotating files).
 
 ### Icons, strings and colors

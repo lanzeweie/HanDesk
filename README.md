@@ -201,7 +201,7 @@ uv pip install --python .venv\Scripts\python.exe -r server\requirements.txt
 
 ```powershell
 .\.venv\Scripts\python.exe server\main.py --headless --port 5299
-.\.venv\Scripts\python.exe server\main.py --headless --port 5299 --pair pin   # 启动同时打印一份配对凭据
+.\.venv\Scripts\python.exe server\main.py --headless --port 5299 --pair qr   # 临时改端口只有扫码能用，直接打印扫码链接
 ```
 
 ### 调试手机端界面
@@ -226,7 +226,7 @@ uv pip install --python .venv\Scripts\python.exe -r server\requirements.txt
   ```
 
 - **IP 填写**：请填写以太网或 Wi-Fi 的真实局域网地址（`192.168.x.x`），不要误填 VPN 虚拟网卡的地址。
-- **端口冲突**：如果旧版本仍在后台运行，会占用 5202 端口。请先彻底退出旧版，或通过 `--port` 临时指定其他端口。
+- **端口冲突**：如果旧版本仍在后台运行，会占用 5202 端口。请先彻底退出旧版；`--port` 只用于临时排障，**非常不建议修改端口**——手机端口令配对固定连 5202，改完只剩扫码可用，防火墙规则和已配对手机里保存的地址也全部对不上。
 - **日志位置**：运行日志保存在 `%LOCALAPPDATA%\HanDeck\handeck.log`（按 5 MB × 3 份轮转）。
 
 ### 修改图标、文案与配色
