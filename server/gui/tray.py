@@ -133,6 +133,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         # 后台线程写、GUI 线程读：只做整体替换，不原地改字段。
         self._latest_release: dict | None = None
         self._checking_update = False
+        self._update_lock = threading.Lock()
         self._update_stop = threading.Event()
         # 通知点下去该干什么：目前只有「更新」一种会响应点击。
         self._balloon_action: str | None = None
@@ -328,9 +329,10 @@ class HanDeckTray(wx.adv.TaskBarIcon):
 
     def _check_update(self, *, notify: bool) -> None:
         """查一次 GitHub release。网络要几秒，丢后台线程，结果回 GUI 线程。"""
-        if self._checking_update:
-            return
-        self._checking_update = True
+        with self._update_lock:
+            if self._checking_update:
+                return
+            self._checking_update = True
         threading.Thread(
             target=self._check_update_worker,
             args=(notify,),
@@ -340,10 +342,17 @@ class HanDeckTray(wx.adv.TaskBarIcon):
 
     def _check_update_worker(self, notify: bool) -> None:
         latest = version_check.fetch_latest()
+        if self._update_stop.is_set():
+            with self._update_lock:
+                self._checking_update = False
+            return
         wx.CallAfter(self._on_update_result, latest, notify)
 
     def _on_update_result(self, latest: dict | None, notify: bool) -> None:
-        self._checking_update = False
+        with self._update_lock:
+            self._checking_update = False
+        if self._update_stop.is_set():
+            return
         if latest is None:
             logger.info("检查更新失败，按无更新处理")
             if not notify:
@@ -601,6 +610,16 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             except Exception:
                 pass
             self._update_window = None
+        if self._pair_window is not None:
+            try:
+                self._pair_window.Close(True)
+            except Exception:
+                pass
+            self._pair_window = None
+        try:
+            pairing.invalidate()
+        except Exception:
+            pass
         try:
             self._timer.Stop()
         except Exception:

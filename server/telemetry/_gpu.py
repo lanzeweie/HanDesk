@@ -28,6 +28,7 @@ import ctypes.wintypes as wt
 import logging
 import re
 import sys
+import threading
 import time
 
 logger = logging.getLogger(__name__)
@@ -112,44 +113,45 @@ class _PdhReader:
     def read(self) -> float | None:
         if not self._ok:
             return None
-        if time.monotonic() - self._last_collect < _MIN_SAMPLE_SECONDS:
-            return self._last_usage
-
-        try:
-            if self._pdh.PdhCollectQueryData(self._query) != 0:
+        with _LOCK:
+            if time.monotonic() - self._last_collect < _MIN_SAMPLE_SECONDS:
                 return self._last_usage
-            self._last_collect = time.monotonic()
 
-            # 实例数随时在变（每个进程每个引擎一条），缓冲区不够就重来，
-            # 三次拿不到就放弃这一轮，不至于把整条状态条拖死。
-            for _ in range(3):
-                size = wt.DWORD(0)
-                count = wt.DWORD(0)
-                status = self._pdh.PdhGetFormattedCounterArrayW(
-                    self._counter,
-                    _PDH_FMT_DOUBLE,
-                    ctypes.byref(size),
-                    ctypes.byref(count),
-                    None,
-                )
-                if status not in (_PDH_MORE_DATA, 0) or not size.value:
-                    break
-                buffer = ctypes.create_string_buffer(size.value)
-                status = self._pdh.PdhGetFormattedCounterArrayW(
-                    self._counter,
-                    _PDH_FMT_DOUBLE,
-                    ctypes.byref(size),
-                    ctypes.byref(count),
-                    buffer,
-                )
-                if status == 0:
-                    usage = self._aggregate(buffer, count.value)
-                    if usage is not None:
-                        self._last_usage = usage
+            try:
+                if self._pdh.PdhCollectQueryData(self._query) != 0:
                     return self._last_usage
-        except Exception as exc:
-            logger.debug("读取 GPU 计数器失败: %s", exc)
-        return self._last_usage
+                self._last_collect = time.monotonic()
+
+                # 实例数随时在变（每个进程每个引擎一条），缓冲区不够就重来，
+                # 三次拿不到就放弃这一轮，不至于把整条状态条拖死。
+                for _ in range(3):
+                    size = wt.DWORD(0)
+                    count = wt.DWORD(0)
+                    status = self._pdh.PdhGetFormattedCounterArrayW(
+                        self._counter,
+                        _PDH_FMT_DOUBLE,
+                        ctypes.byref(size),
+                        ctypes.byref(count),
+                        None,
+                    )
+                    if status not in (_PDH_MORE_DATA, 0) or not size.value:
+                        break
+                    buffer = ctypes.create_string_buffer(size.value)
+                    status = self._pdh.PdhGetFormattedCounterArrayW(
+                        self._counter,
+                        _PDH_FMT_DOUBLE,
+                        ctypes.byref(size),
+                        ctypes.byref(count),
+                        buffer,
+                    )
+                    if status == 0:
+                        usage = self._aggregate(buffer, count.value)
+                        if usage is not None:
+                            self._last_usage = usage
+                        return self._last_usage
+            except Exception as exc:
+                logger.debug("读取 GPU 计数器失败: %s", exc)
+            return self._last_usage
 
     @staticmethod
     def _aggregate(buffer, count: int) -> float | None:
@@ -213,6 +215,7 @@ def _load() -> _PdhReader | None:
     return reader if reader.usable else None
 
 
+_LOCK = threading.Lock()
 _reader: _PdhReader | None = None
 _loaded = False
 
@@ -220,10 +223,12 @@ _loaded = False
 def _instance() -> _PdhReader | None:
     global _reader, _loaded
     if not _loaded:
-        _reader = _load()
-        _loaded = True
-        if _reader is None:
-            logger.info("未检测到可用的 GPU 计数器，状态条不显示 GPU")
+        with _LOCK:
+            if not _loaded:
+                _reader = _load()
+                _loaded = True
+                if _reader is None:
+                    logger.info("未检测到可用的 GPU 计数器，状态条不显示 GPU")
     return _reader
 
 

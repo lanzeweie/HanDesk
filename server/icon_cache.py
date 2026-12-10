@@ -86,6 +86,8 @@ _KNOWN: dict[str, str] = {}
 _KNOWN_LOCK = threading.Lock()
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_LOCK = threading.Lock()
+_REFRESHING: set[str] = set()
+_REFRESHING_LOCK = threading.Lock()
 
 
 class IconFetchError(Exception):
@@ -317,9 +319,18 @@ def _write(key: str, ext: str, data: bytes) -> str:
     os.makedirs(ICON_DIR, exist_ok=True)
     path = os.path.join(ICON_DIR, f"{key}.{ext}")
     tmp = f"{path}.tmp-{os.getpid()}"
-    with open(tmp, "wb") as handle:
-        handle.write(data)
-    os.replace(tmp, path)
+    replaced = False
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp, path)
+        replaced = True
+    finally:
+        if not replaced:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
     # 同一 key 换了格式（远端把 svg 改成了 png）：旧扩展名必须让位，
     # 否则 _existing() 会永远先命中那个旧文件，新格式等于没落盘。
     for other in _EXTENSIONS:
@@ -395,27 +406,58 @@ def ensure(key: str) -> str | None:
                 stale = False
             if stale:
                 # 过期的先照旧给出去，刷新放后台：断网时绝不能把图弄没。
-                threading.Thread(target=_refresh_locked, args=(key,), daemon=True).start()
+                _schedule_refresh(key)
             return path
         return _refresh(key)
 
 
+def _schedule_refresh(key: str) -> None:
+    """同一 key 同时只允许一个后台刷新线程，避免并发命中过期缓存时重复拉取。"""
+    with _REFRESHING_LOCK:
+        if key in _REFRESHING:
+            return
+        _REFRESHING.add(key)
+    try:
+        threading.Thread(target=_refresh_locked, args=(key,), daemon=True).start()
+    except Exception:
+        with _REFRESHING_LOCK:
+            _REFRESHING.discard(key)
+        raise
+
+
 def _refresh_locked(key: str) -> None:
-    with _lock_for(key):
-        _refresh(key)
+    try:
+        with _lock_for(key):
+            _refresh(key)
+    finally:
+        with _REFRESHING_LOCK:
+            _REFRESHING.discard(key)
 
 
 def warm(items) -> None:
-    """启动 / 保存后预热：把还没落盘的外链图标拉一遍，第一次上手机就不断图。"""
+    """启动 / 保存后预热：把还没落盘的外链图标在单个后台线程里按顺序拉一遍。"""
     sync(items)
+    pending: list[str] = []
+    seen: set[str] = set()
     for item in items or ():
         icon = item.get("icon") if isinstance(item, dict) else None
         if not is_remote_icon(icon):
             continue
         key = key_for(str(icon).strip())
-        if _existing(key):
+        if key in seen or _existing(key):
             continue
-        threading.Thread(target=_refresh_locked, args=(key,), daemon=True).start()
+        seen.add(key)
+        pending.append(key)
+    if not pending:
+        return
+
+    def _run() -> None:
+        for key in pending:
+            with _lock_for(key):
+                if not _existing(key):
+                    _refresh(key)
+
+    threading.Thread(target=_run, name="handeck-icon-warm", daemon=True).start()
 
 
 def preview_bytes(url: str) -> tuple[str, bytes]:

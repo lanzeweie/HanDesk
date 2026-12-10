@@ -60,11 +60,21 @@ class SingleInstanceLock:
         self.already_running = False
 
     def acquire(self) -> bool:
-        kernel32 = ctypes.windll.kernel32
+        # 用独立 WinDLL(use_last_error=True) + ctypes.get_last_error()，避免共享
+        # windll 与 GetLastError() 之间被其他调用改写错误码导致漏判。
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
         kernel32.CreateMutexW.restype = ctypes.c_void_p
-        self.handle = kernel32.CreateMutexW(None, False, self.name)
-        self.already_running = kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+        ctypes.set_last_error(0)
+        handle = kernel32.CreateMutexW(None, False, self.name)
+        err = ctypes.get_last_error()
+        if not handle:
+            self.handle = None
+            self.already_running = False
+            logger.warning("创建单实例互斥体失败（错误码 %s）", err)
+            return False
+        self.handle = handle
+        self.already_running = err == 183  # ERROR_ALREADY_EXISTS
         return not self.already_running
 
     def release(self) -> None:
@@ -160,6 +170,7 @@ def _build_orderlist_watcher():
         def __init__(self) -> None:
             super().__init__()
             self._debounce: threading.Timer | None = None
+            self._stopped = False
             self._lock = threading.Lock()
 
         def on_any_event(self, event) -> None:  # noqa: ANN001 - watchdog 事件
@@ -176,20 +187,43 @@ def _build_orderlist_watcher():
             ):
                 return
             with self._lock:
+                if self._stopped or _runtime.shutting_down.is_set():
+                    return
                 if self._debounce is not None:
                     self._debounce.cancel()
-                self._debounce = threading.Timer(0.35, self._broadcast)
+                self._debounce = threading.Timer(0.35, self._on_timer)
                 self._debounce.daemon = True
                 self._debounce.start()
+
+        def stop(self) -> None:
+            with self._lock:
+                self._stopped = True
+                if self._debounce is not None:
+                    self._debounce.cancel()
+                    self._debounce = None
+
+        @classmethod
+        def _on_timer(cls) -> None:
+            if _runtime.shutting_down.is_set():
+                return
+            cls._broadcast()
 
         @staticmethod
         def _broadcast() -> None:
             logger.info("检测到 orderlist.json 变更，广播最新指令列表")
             ws_handler.push_orderlist()
 
+    watcher = OrderlistWatch()
     observer = Observer()
     observer.daemon = True
-    observer.schedule(OrderlistWatch(), store.DATA_DIR, recursive=False)
+    observer.schedule(watcher, store.DATA_DIR, recursive=False)
+    orig_stop = observer.stop
+
+    def _stop_observer() -> None:
+        watcher.stop()
+        orig_stop()
+
+    observer.stop = _stop_observer
     return observer
 
 
@@ -204,6 +238,7 @@ class AppRuntime:
     def __init__(self) -> None:
         self.mdns = MDNSService()
         self.server: uvicorn.Server | None = None
+        self.server_thread: threading.Thread | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.observer = None
         self.shutting_down = threading.Event()
@@ -301,6 +336,7 @@ def _start_server(port: int | None = None) -> bool:
     thread = threading.Thread(
         target=_run_uvicorn, args=(target_port,), name="handeck-uvicorn", daemon=True
     )
+    _runtime.server_thread = thread
     thread.start()
 
     deadline = time.monotonic() + SERVER_START_TIMEOUT
@@ -335,16 +371,28 @@ def _start_services(target_port: int) -> bool:
     # mDNS 注册（失败不致命：仍可用 IP + PIN 手动配对）
     ip = store.get_local_ipv4()
     port = _runtime.effective_port
+    if _runtime.shutting_down.is_set():
+        return True
     if not _runtime.mdns.start(ip, port):
         logger.warning("mDNS 注册失败，手机将无法自动发现本机（可手动输入 IP）")
 
     if _runtime.shutting_down.is_set():
+        _runtime.mdns.stop()
         return True
 
     try:
         observer = _build_orderlist_watcher()
+        if _runtime.shutting_down.is_set():
+            _runtime.mdns.stop()
+            return True
         observer.start()
         _runtime.observer = observer
+        if _runtime.shutting_down.is_set():
+            _runtime.observer = None
+            observer.stop()
+            observer.join(timeout=2)
+            _runtime.mdns.stop()
+            return True
     except Exception:
         logger.exception("启动 orderlist.json 监听失败，热更新将不可用")
 
@@ -381,6 +429,36 @@ def _startup_failed(lock: SingleInstanceLock, port: int) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def _kill_running_subprocesses() -> None:
+    """退出时收掉仍在跑的自定指令与编辑器测试子进程树。"""
+    from control import process
+    from editor import routes as editor_routes
+
+    async def _kill_all() -> None:
+        pids = list(
+            dict.fromkeys(ws_handler.running_pids() + editor_routes.running_test_pids())
+        )
+        if not pids:
+            return
+        logger.info("退出清理：结束 %s 个运行中的命令子进程", len(pids))
+        await asyncio.gather(
+            *(process.kill_tree(pid) for pid in pids), return_exceptions=True
+        )
+
+    loop = _runtime.loop
+    if loop is not None and loop.is_running():
+        future = asyncio.run_coroutine_threadsafe(_kill_all(), loop)
+        try:
+            future.result(timeout=6)
+        except Exception:
+            logger.warning("退出时结束子进程超时或失败", exc_info=True)
+    elif ws_handler.running_pids() or editor_routes.running_test_pids():
+        try:
+            asyncio.run(_kill_all())
+        except Exception:
+            logger.warning("退出时结束子进程失败", exc_info=True)
+
+
 def _perform_shutdown(lock: SingleInstanceLock, tray=None, wx_app=None) -> None:
     if _runtime.shutting_down.is_set():
         return
@@ -391,6 +469,11 @@ def _perform_shutdown(lock: SingleInstanceLock, tray=None, wx_app=None) -> None:
         ws_handler.schedule_close_all("user_exit")
     except Exception:
         logger.exception("广播下线通知失败")
+
+    try:
+        _kill_running_subprocesses()
+    except Exception:
+        logger.exception("清理运行中子进程失败")
 
     try:
         _runtime.mdns.stop()
@@ -408,6 +491,16 @@ def _perform_shutdown(lock: SingleInstanceLock, tray=None, wx_app=None) -> None:
     server = _runtime.server
     if server is not None:
         server.should_exit = True
+
+    server_thread = _runtime.server_thread
+    if (
+        server_thread is not None
+        and server_thread.is_alive()
+        and server_thread is not threading.current_thread()
+    ):
+        server_thread.join(timeout=5.0)
+        if server_thread.is_alive():
+            logger.warning("uvicorn 线程在 5 秒内未退出，继续清理")
 
     if tray is not None:
         tray.shutdown()

@@ -39,6 +39,15 @@ TEST_MAX_SECONDS = 300   # 总时长上限，和手机端「等待完成」的 3
 _TEST_RUNS: dict[str, object] = {}
 
 
+def running_test_pids() -> list[int]:
+    """返回仍在运行中的编辑器测试子进程 PID，供退出时回收进程树。"""
+    return [
+        proc.pid
+        for proc in list(_TEST_RUNS.values())
+        if getattr(proc, "returncode", None) is None and getattr(proc, "pid", None)
+    ]
+
+
 # 本机校验（回环 + Host 头）放在 netguard 里，指令社区导入用的是同一套边界。
 
 
@@ -77,7 +86,8 @@ def _asset_version(name: str) -> str:
 @router.get("/assets/{name}")
 async def editor_asset(name: str, request: Request) -> FileResponse:
     netguard.require_local(request, _LOCAL_ONLY)
-    if "/" in name or "\\" in name or name.startswith("."):
+    # Windows 上含冒号的名称（如 C:xxx）会把 Path 拼接跳出静态目录，必须一并拦掉。
+    if "/" in name or "\\" in name or ":" in name or name.startswith("."):
         raise HTTPException(status_code=404, detail="Not found")
     path = _STATIC_DIR / name
     if not path.is_file():
@@ -119,6 +129,10 @@ async def icon_preview(url: str, request: Request) -> Response:
     编辑器里显示「图片可用」就等于服务端已经能拉到、也认得这个格式。
     """
     netguard.require_local(request, _LOCAL_ONLY)
+    # <img> 不受同源策略约束：外部网页也能让这台机器去拉内网地址。
+    # 这里只认本机页面自己发的引用，跨站引用一律拒绝；不带这个头的旧浏览器保持原行为。
+    if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
+        raise HTTPException(status_code=403, detail="Forbidden")
     if not icon_cache.is_remote_icon(url):
         raise HTTPException(status_code=400, detail="Not an image URL")
     try:
@@ -126,6 +140,8 @@ async def icon_preview(url: str, request: Request) -> Response:
     except icon_cache.IconFetchError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     headers = icon_cache.response_headers(ext)
+    # 预览只给本机编辑器用，不需要跨源读取；`/icons/` 保持原样，手机端还要跨源。
+    headers.pop("Access-Control-Allow-Origin", None)
     headers["Cache-Control"] = "no-store"  # 换了链接要立刻看到结果，别吃缓存
     return Response(content=data, media_type=icon_cache.media_type(ext), headers=headers)
 
@@ -136,7 +152,10 @@ async def put_orderlist(request: Request) -> dict:
     if request.headers.get(_EDITOR_HEADER) != "1":
         raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
-    body = await request.json()
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=i18n.t("请求内容不是 JSON")) from exc
     items = body.get("items") if isinstance(body, dict) else None
     if not isinstance(items, list):
         raise HTTPException(status_code=400, detail=i18n.t("items 必须是数组"))
@@ -230,6 +249,9 @@ def _reannounce_mdns() -> None:
     import sys
 
     runtime = getattr(sys.modules.get("__main__"), "_runtime", None)
+    shutting_down = getattr(runtime, "shutting_down", None)
+    if shutting_down is not None and shutting_down.is_set():
+        return
     mdns = getattr(runtime, "mdns", None)
     if mdns is None:
         return
@@ -247,7 +269,10 @@ async def put_identity(request: Request, background: BackgroundTasks) -> dict:
     if request.headers.get(_EDITOR_HEADER) != "1":
         raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
-    body = await request.json()
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=i18n.t("请求内容不是 JSON")) from exc
     body = body if isinstance(body, dict) else {}
     name = " ".join(str(body.get("name") or "").split())
     if not name:
@@ -376,7 +401,10 @@ async def test_command(request: Request) -> StreamingResponse:
     if request.headers.get(_EDITOR_HEADER) != "1":
         raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
-    body = await request.json()
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=i18n.t("请求内容不是 JSON")) from exc
     body = body if isinstance(body, dict) else {}
     command = str(body.get("command") or "").strip()
     shell = "powershell" if body.get("shell") == "powershell" else "cmd"
@@ -399,7 +427,10 @@ async def stop_test(request: Request) -> dict:
     if request.headers.get(_EDITOR_HEADER) != "1":
         raise HTTPException(status_code=403, detail=i18n.t("缺少编辑器请求头"))
 
-    body = await request.json()
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=i18n.t("请求内容不是 JSON")) from exc
     body = body if isinstance(body, dict) else {}
     run_id = str(body.get("run_id") or "")
     proc = _TEST_RUNS.get(run_id)

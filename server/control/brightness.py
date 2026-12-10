@@ -97,6 +97,8 @@ def set_brightness(percent, value=None) -> int:
 
 def snapshot() -> dict:
     """HW_STATE_SYNC 用：不支持亮度时返回空字典，前端据此隐藏滑块。"""
+    if not is_supported():
+        return {}
     try:
         return {"brightness": get_brightness()}
     except RuntimeError:

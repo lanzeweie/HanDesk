@@ -104,13 +104,33 @@ async def get_media_info() -> dict[str, Any]:
     return state
 
 
-def _send_media_key(vk_code: int) -> None:
-    import ctypes
+_KEYEVENTF_KEYUP = 0x0002
+_user32 = None
 
-    key_up = 0x0002
-    user32 = ctypes.windll.user32
-    user32.keybd_event(vk_code, 0, 0, 0)
-    user32.keybd_event(vk_code, 0, key_up, 0)
+
+def _keybd_event_api():
+    """keybd_event 的签名单独钉住，避免 64 位下参数被默认 int 规则截断。"""
+    global _user32
+    if _user32 is None:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.keybd_event.argtypes = [
+            wintypes.BYTE,
+            wintypes.BYTE,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+        ]
+        user32.keybd_event.restype = None
+        _user32 = user32
+    return _user32
+
+
+def _send_media_key(vk_code: int) -> None:
+    user32 = _keybd_event_api()
+    user32.keybd_event(vk_code, 0, 0, None)
+    user32.keybd_event(vk_code, 0, _KEYEVENTF_KEYUP, None)
 
 
 async def media_cmd(cmd: str) -> bool:

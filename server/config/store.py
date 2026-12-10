@@ -155,10 +155,14 @@ def _lock_for(path: str) -> threading.RLock:
 
 
 def read_json(path: str, default: Any = None) -> Any:
-    """读取 JSON；文件缺失或内容损坏时返回 default 的深拷贝。"""
+    """读取 JSON；文件缺失或内容损坏时返回 default 的深拷贝。
+
+    用 `utf-8-sig` 读取以兼容 Windows 记事本等工具手改配置时带上的 UTF-8 BOM；
+    写入仍保持无 BOM 的 `utf-8`。
+    """
     with _lock_for(path):
         try:
-            with open(path, "r", encoding="utf-8") as fp:
+            with open(path, "r", encoding="utf-8-sig") as fp:
                 return json.load(fp)
         except FileNotFoundError:
             return copy.deepcopy(default)
@@ -290,10 +294,12 @@ def load_identity() -> dict[str, Any]:
 
 def save_identity(patch: dict[str, Any]) -> dict[str, Any]:
     """合并写入 id.json，返回合并后的完整内容。"""
-    identity = load_identity()
-    identity.update({k: v for k, v in patch.items() if v is not None})
-    write_json(ID_PATH, identity)
-    return identity
+    # 整段读改写放进同一把可重入文件锁，防止 wx 线程改语言与 uvicorn 线程改设备名互相覆盖。
+    with _lock_for(ID_PATH):
+        identity = load_identity()
+        identity.update({k: v for k, v in patch.items() if v is not None})
+        write_json(ID_PATH, identity)
+        return identity
 
 
 def get_server_name() -> str:
@@ -365,37 +371,40 @@ def upsert_device(device: dict[str, Any]) -> None:
     device_id = device.get("device_id")
     if not device_id:
         return
-    devices = load_devices()
-    for index, existing in enumerate(devices):
-        if existing.get("device_id") == device_id:
-            merged = {**existing, **device}
-            devices[index] = merged
-            save_devices(devices)
-            return
-    devices.append(device)
-    save_devices(devices)
+    with _lock_for(DEVICES_PATH):
+        devices = load_devices()
+        for index, existing in enumerate(devices):
+            if existing.get("device_id") == device_id:
+                merged = {**existing, **device}
+                devices[index] = merged
+                save_devices(devices)
+                return
+        devices.append(device)
+        save_devices(devices)
 
 
 def remove_device(device_id: str) -> bool:
-    devices = load_devices()
-    remaining = [d for d in devices if d.get("device_id") != device_id]
-    if len(remaining) == len(devices):
-        return False
-    save_devices(remaining)
-    return True
+    with _lock_for(DEVICES_PATH):
+        devices = load_devices()
+        remaining = [d for d in devices if d.get("device_id") != device_id]
+        if len(remaining) == len(devices):
+            return False
+        save_devices(remaining)
+        return True
 
 
 def touch_device(device_id: str) -> None:
     """刷新 last_seen，用于设备页展示最近心跳时间。"""
-    devices = load_devices()
-    changed = False
-    for device in devices:
-        if device.get("device_id") == device_id:
-            device["last_seen"] = _now_iso()
-            changed = True
-            break
-    if changed:
-        save_devices(devices)
+    with _lock_for(DEVICES_PATH):
+        devices = load_devices()
+        changed = False
+        for device in devices:
+            if device.get("device_id") == device_id:
+                device["last_seen"] = _now_iso()
+                changed = True
+                break
+        if changed:
+            save_devices(devices)
 
 
 _ICON_NAME_RE = re.compile(r"^[a-z0-9-]{1,32}$")
@@ -598,6 +607,20 @@ def _migrate_legacy_data() -> None:
         logger.warning("迁移旧数据目录失败: %s", exc)
 
 
+def _backup_broken_file(path: str) -> None:
+    """用默认内容覆盖损坏文件前先改名留档，避免用户手改失误导致整份配置直接丢失。"""
+    candidate = f"{path}.broken"
+    seq = 1
+    while os.path.exists(candidate):
+        candidate = f"{path}.broken.{seq}"
+        seq += 1
+    try:
+        os.rename(path, candidate)
+        logger.warning("检测到 %s 损坏或格式异常，已备份到 %s", path, candidate)
+    except OSError as exc:
+        logger.warning("备份损坏的 %s 失败: %s", path, exc)
+
+
 def init() -> bool:
     """首次启动补齐数据目录与三份默认 JSON，返回本次是否新建了 id.json。
 
@@ -615,7 +638,10 @@ def init() -> bool:
         logger.info("已创建默认 %s", DEVICES_PATH)
     # 缺失、内容不是数组、或解析失败都补一份默认卡片——新装的第一眼就得有锁屏/
     # 睡眠/关机，不能是空页。合法但空的数组（用户自己把卡片删光了）保持原样。
-    if not isinstance(read_json(ORDERLIST_PATH, None), list):
-        write_json(ORDERLIST_PATH, DEFAULT_ORDERLIST)
-        logger.info("已创建默认 %s", ORDERLIST_PATH)
+    with _lock_for(ORDERLIST_PATH):
+        if not isinstance(read_json(ORDERLIST_PATH, None), list):
+            if os.path.exists(ORDERLIST_PATH):
+                _backup_broken_file(ORDERLIST_PATH)
+            write_json(ORDERLIST_PATH, DEFAULT_ORDERLIST)
+            logger.info("已创建默认 %s", ORDERLIST_PATH)
     return first_run

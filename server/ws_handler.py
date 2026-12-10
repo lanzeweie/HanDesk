@@ -372,31 +372,41 @@ async def _supervise_run(run: receipts.Run, proc, conn: Connection, *, live: boo
         asyncio.create_task(_pump_stream(proc.stdout, run, conn, live, "stdout")),
         asyncio.create_task(_pump_stream(proc.stderr, run, conn, live, "stderr")),
     ]
-    reason = await _wait_for_exit(proc, run, timeout if timeout is not None else WAIT_TIMEOUT_SECONDS)
-    if reason != "ok":
-        run.stopped = reason
-        await _kill_tree(proc)
-        try:
-            await asyncio.wait_for(proc.wait(), 5)
-        except asyncio.TimeoutError:
-            pass
+    reason: str | None = None
     try:
+        reason = await _wait_for_exit(
+            proc, run, timeout if timeout is not None else WAIT_TIMEOUT_SECONDS
+        )
+        if reason != "ok":
+            run.stopped = reason
+            await _kill_tree(proc)
+            try:
+                await asyncio.wait_for(proc.wait(), 5)
+            except asyncio.TimeoutError:
+                pass
         # 进程没了，管道可能还有孙进程写的尾巴；给一小段时间收干净再说结束。
         try:
             await asyncio.wait_for(asyncio.gather(*pumps, return_exceptions=True), 2)
         except asyncio.TimeoutError:
-            for pump in pumps:
-                pump.cancel()
-            await asyncio.gather(*pumps, return_exceptions=True)
+            pass
     finally:
-        if run.cancelled:
-            status = "cancelled"
-        elif reason == "ok":
-            status = "ok"
-        else:
-            status = "timeout"
-        receipts.finish(run, status, proc.returncode)
-        _RUNNING.pop(run.run_id, None)
+        pending_pumps = [pump for pump in pumps if not pump.done()]
+        for pump in pending_pumps:
+            pump.cancel()
+        try:
+            if proc.returncode is None:
+                await _kill_tree(proc)
+            if pending_pumps:
+                await asyncio.gather(*pending_pumps, return_exceptions=True)
+        finally:
+            if run.cancelled or reason is None:
+                status = "cancelled"
+            elif reason == "ok":
+                status = "ok"
+            else:
+                status = "timeout"
+            receipts.finish(run, status, proc.returncode)
+            _RUNNING.pop(run.run_id, None)
 
     logger.info(
         "动作 %s 执行结束：%s%s（退出码 %s，%s 毫秒）",
@@ -1264,3 +1274,12 @@ def schedule_close_all(reason: str = "user_exit") -> None:
 
 def online_device_ids() -> list[str]:
     return manager.online_ids
+
+
+def running_pids() -> list[int]:
+    """返回仍在运行中的命令子进程 PID，供退出时回收进程树。"""
+    return [
+        proc.pid
+        for _run, proc, _conn in list(_RUNNING.values())
+        if getattr(proc, "returncode", None) is None and getattr(proc, "pid", None)
+    ]

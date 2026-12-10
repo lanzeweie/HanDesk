@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import socket
+import threading
 import uuid
 
 from zeroconf import ServiceInfo, Zeroconf
@@ -27,6 +28,7 @@ class MDNSService:
     """一个进程内只应存在一个实例，由 main.py 持有。"""
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._zeroconf: Zeroconf | None = None
         self._info: ServiceInfo | None = None
         self._ip: str | None = None
@@ -59,58 +61,62 @@ class MDNSService:
         )
 
     def start(self, ip: str | None = None, port: int | None = None) -> bool:
-        if self.running:
-            return True
-        target_ip = ip or store.get_local_ipv4()
-        target_port = int(port or store.get_port())
-        try:
-            zeroconf = Zeroconf()
-            info = self._build_info(target_ip, target_port)
-            zeroconf.register_service(info, allow_name_change=True)
-        except Exception as exc:
-            logger.error("mDNS 注册失败: %s", exc)
+        with self._lock:
+            if self.running:
+                return True
+            target_ip = ip or store.get_local_ipv4()
+            target_port = int(port or store.get_port())
             try:
-                zeroconf.close()  # type: ignore[possibly-undefined]
-            except Exception:
-                pass
-            return False
+                zeroconf = Zeroconf()
+                info = self._build_info(target_ip, target_port)
+                zeroconf.register_service(info, allow_name_change=True)
+            except Exception as exc:
+                logger.error("mDNS 注册失败: %s", exc)
+                try:
+                    zeroconf.close()  # type: ignore[possibly-undefined]
+                except Exception:
+                    pass
+                return False
 
-        self._zeroconf = zeroconf
-        self._info = info
-        self._ip = target_ip
-        self._port = target_port
-        logger.info("mDNS 已广播 %s → %s:%s", info.name, target_ip, target_port)
-        return True
+            self._zeroconf = zeroconf
+            self._info = info
+            self._ip = target_ip
+            self._port = target_port
+            logger.info("mDNS 已广播 %s → %s:%s", info.name, target_ip, target_port)
+            return True
 
     def stop(self) -> None:
-        if self._zeroconf is None:
-            return
-        try:
-            if self._info is not None:
-                self._zeroconf.unregister_service(self._info)
-        except Exception as exc:
-            logger.warning("mDNS 注销失败: %s", exc)
-        finally:
+        with self._lock:
+            if self._zeroconf is None:
+                return
             try:
-                self._zeroconf.close()
-            except Exception:
-                pass
-            self._zeroconf = None
-            self._info = None
-            logger.info("mDNS 已停止广播")
+                if self._info is not None:
+                    self._zeroconf.unregister_service(self._info)
+            except Exception as exc:
+                logger.warning("mDNS 注销失败: %s", exc)
+            finally:
+                try:
+                    self._zeroconf.close()
+                except Exception:
+                    pass
+                self._zeroconf = None
+                self._info = None
+                logger.info("mDNS 已停止广播")
 
     def restart(self, ip: str | None = None, port: int | None = None) -> bool:
         """设置页「一键重置服务」：先注销再重新注册（byebye → register）。"""
-        self.stop()
-        return self.start(ip, port)
+        with self._lock:
+            self.stop()
+            return self.start(ip, port)
 
     def ensure_ip(self, ip: str, port: int) -> bool:
         """IP 或端口变化时重新广播，返回是否发生了重播。"""
-        if not self.running:
-            return self.start(ip, port)
-        if self._ip == ip and self._port == port:
-            return False
-        logger.info("网络地址变化 %s:%s → %s:%s，重播 mDNS", self._ip, self._port, ip, port)
-        self.stop()
-        self.start(ip, port)
-        return True
+        with self._lock:
+            if not self.running:
+                return self.start(ip, port)
+            if self._ip == ip and self._port == port:
+                return False
+            logger.info("网络地址变化 %s:%s → %s:%s，重播 mDNS", self._ip, self._port, ip, port)
+            self.stop()
+            self.start(ip, port)
+            return True

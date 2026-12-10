@@ -3,7 +3,7 @@
 规则（ARCHITECTURE.md §7.4）：
 1. `sig` 必须等于 `HMAC-SHA256(session_key, JSON({type,payload,ts,nonce}))` 前 32 位 hex；
 2. `ts` 与服务器时间偏差不超过 ±30 秒；
-3. `nonce` 不在最近 1000 条去重队列里。
+3. `nonce` 不在去重队列里（控制帧最近 1000 条、HID 高频帧独立最近 300 条）。
 
 高频帧 `HID_MOUSE_MOVE` / `HID_MOUSE_SCROLL` 按 §8.3 豁免签名计算，
 但仍校验 ts 与 nonce，防止签名豁免变成重放豁免。
@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 TIMESTAMP_WINDOW_MS = 30_000
 NONCE_QUEUE_SIZE = 1000
+HID_NONCE_QUEUE_SIZE = 300
 SIGNATURE_HEX_LEN = 32
 
 # 与 ErrorCode RFC（§8.4）一致的失败原因，由 ws_handler 直接放进响应帧。
@@ -70,25 +71,32 @@ def verify_auth_response(session_key_hex: str, challenge: str, hmac_hex: str) ->
 
 
 class NonceGuard:
-    """按连接维护的 nonce 去重队列（循环队列，上限 1000）。"""
+    """按连接维护的 nonce 去重队列（控制帧上限 1000，HID 高频帧独立上限 300）。"""
 
-    def __init__(self, size: int = NONCE_QUEUE_SIZE):
+    def __init__(
+        self,
+        size: int = NONCE_QUEUE_SIZE,
+        hid_size: int = HID_NONCE_QUEUE_SIZE,
+    ):
         self._seen: deque[str] = deque(maxlen=size)
+        self._hid_seen: deque[str] = deque(maxlen=hid_size)
         self._lock = threading.Lock()
 
-    def check_and_add(self, nonce: str | None) -> bool:
+    def check_and_add(self, nonce: str | None, *, hid: bool = False) -> bool:
         """True 表示首次出现、可放行；False 表示重放。"""
         if not nonce:
             return False
+        queue = self._hid_seen if hid else self._seen
         with self._lock:
-            if nonce in self._seen:
+            if nonce in queue:
                 return False
-            self._seen.append(nonce)
+            queue.append(nonce)
             return True
 
     def reset(self) -> None:
         with self._lock:
             self._seen.clear()
+            self._hid_seen.clear()
 
 
 def _timestamp_ok(ts) -> bool:
@@ -115,9 +123,10 @@ def verify_frame(
 
     if not _timestamp_ok(ts):
         return False, CODE_TIMESTAMP_OUT_OF_WINDOW
-    if not nonce_guard.check_and_add(nonce):
+    is_hid = frame_type in SIGNATURE_EXEMPT_TYPES
+    if not nonce_guard.check_and_add(nonce, hid=is_hid):
         return False, CODE_NONCE_REPLAY_DETECTED
-    if frame_type in SIGNATURE_EXEMPT_TYPES:
+    if is_hid:
         return True, None
 
     sig = str(frame.get("sig") or "").lower()

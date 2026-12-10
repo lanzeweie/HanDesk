@@ -73,6 +73,9 @@ class ImportDialog(wx.Dialog):
         )
         self._payload = payload
         self._proc: subprocess.Popen | None = None
+        self._proc_lock = threading.Lock()
+        self._test_starting = False
+        self._stop_requested = False
         self._closed = False
 
         theme.style_window(self)
@@ -313,8 +316,11 @@ class ImportDialog(wx.Dialog):
     # ------------------------------------------------------------------ #
 
     def _on_test(self, _event: wx.Event) -> None:
-        if self._proc is not None:
-            return
+        with self._proc_lock:
+            if self._test_starting or self._proc is not None:
+                return
+            self._test_starting = True
+            self._stop_requested = False
         self._test_button.Enable(False)
         # 每次测试从干净的一屏开始：上一次的输出留着会让人看不出这次的结果。
         self._output.SetValue("")
@@ -325,6 +331,10 @@ class ImportDialog(wx.Dialog):
         """整段跑完再回一次结果：窗口里看的是「能不能跑通」，不是实时流水。"""
         decoder = process.StreamDecoder()
         timed_out = False
+        with self._proc_lock:
+            if self._stop_requested:
+                self._test_starting = False
+                return
         try:
             proc = subprocess.Popen(
                 process.program_args(self._payload["command"], self._payload["shell_kind"]),
@@ -334,10 +344,28 @@ class ImportDialog(wx.Dialog):
                 creationflags=process.hidden_flags(True),
             )
         except OSError as exc:
-            wx.CallAfter(self._finish_test, None, i18n.t("启动失败：{error}", error=exc))
+            with self._proc_lock:
+                self._test_starting = False
+                stopped = self._stop_requested
+            if not stopped:
+                wx.CallAfter(self._finish_test, None, i18n.t("启动失败：{error}", error=exc))
             return
 
-        self._proc = proc
+        with self._proc_lock:
+            self._test_starting = False
+            if self._stop_requested:
+                should_kill = True
+            else:
+                self._proc = proc
+                should_kill = False
+        if should_kill:
+            self._kill(proc)
+            try:
+                proc.communicate(timeout=5)
+            except Exception:
+                pass
+            return
+
         try:
             output, _ = proc.communicate(timeout=TEST_MAX_SECONDS)
         except subprocess.TimeoutExpired:
@@ -348,7 +376,13 @@ class ImportDialog(wx.Dialog):
             except Exception:  # pragma: no cover - 已经被杀掉
                 output = b""
         finally:
-            self._proc = None
+            with self._proc_lock:
+                if self._proc is proc:
+                    self._proc = None
+
+        with self._proc_lock:
+            if self._stop_requested:
+                return
 
         text = decoder.feed(output or b"")
         if len(text) > OUTPUT_CHAR_LIMIT:
@@ -388,11 +422,14 @@ class ImportDialog(wx.Dialog):
         self.Layout()
 
     def _stop_test(self) -> None:
-        proc = self._proc
-        self._proc = None
+        with self._proc_lock:
+            self._stop_requested = True
+            proc = self._proc
+            self._proc = None
         if proc is None or proc.poll() is not None:
             return
-        self._kill(proc)
+        # taskkill 最多阻塞 5 秒，放后台线程避免冻住 GUI 主线程。
+        threading.Thread(target=self._kill, args=(proc,), daemon=True).start()
 
     def close_silently(self) -> None:
         """服务端等超时时把窗口收掉：留一个点了也不会生效的窗比关掉更坑人。"""
