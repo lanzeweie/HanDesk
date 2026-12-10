@@ -63,8 +63,6 @@ WAIT_TIMEOUT_SECONDS = 300
 # 盯退出时每次等多久再看一眼输出时间，取 1 秒：判空闲最多晚 1 秒，代价可以忽略。
 EXIT_POLL_SECONDS = 1.0
 
-# 启动即走的进程在后台自己跑，兜底时间给得更长。
-RECEIPT_BACKGROUND_SECONDS = 1800
 # 输出先攒一小会儿再推，避免 `ping -t` 这类命令把 WebSocket 刷满。
 OUTPUT_FLUSH_SECONDS = 0.12
 OUTPUT_FLUSH_BYTES = 4096
@@ -602,38 +600,36 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
         shell_kind = "powershell" if item.get("_shell") == "powershell" else "cmd"
         hidden = item.get("_hidden", True) is not False
         detached = _should_detach(item, rendered)
-        if item.get("_receipt") and conn is not None:
+        if item.get("_receipt") and not detached and conn is not None:
             # 开了「显示回执」：输出要留下来给手机看，走流式执行这条新路。
+            # 只有「等待完成」会走到这里：启动即走的进程在后台自己跑，手机端不消费
+            # 它的输出，而 _supervise_run 的 60 秒空闲判定会把记事本这类永远不吐
+            # 东西的 GUI 程序当成卡住杀掉。
             run = await _start_run(
                 item,
                 rendered,
                 shell_kind,
                 hidden,
                 conn,
-                wait=not detached,
-                timeout=RECEIPT_BACKGROUND_SECONDS if detached else WAIT_TIMEOUT_SECONDS,
+                wait=True,
+                timeout=WAIT_TIMEOUT_SECONDS,
             )
             extra["run_id"] = run.run_id
-            if detached:
-                # 启动即走：进程已经在跑了，ACTION_DONE 先说「已启动」，
-                # 真正的回执等它退出时由后台任务推。
-                extra["started"] = True
-            else:
-                extra["receipt"] = run.to_payload()
-                if run.status == "cancelled":
-                    # 用户在手机上按了强制结束：这是他要的结果，不算失败。
-                    extra["cancelled"] = True
-                elif run.status == "timeout":
-                    raise _ActionFailure(
-                        "exec_timeout", _timeout_message(run), code=CODE_ACTION_EXEC_FAILED
-                    )
-                elif run.exit_code not in (0, None):
-                    detail = _last_line(run.stderr)
-                    raise _ActionFailure(
-                        "exec_failed",
-                        _exit_code_message(run, detail),
-                        code=CODE_ACTION_EXEC_FAILED,
-                    )
+            extra["receipt"] = run.to_payload()
+            if run.status == "cancelled":
+                # 用户在手机上按了强制结束：这是他要的结果，不算失败。
+                extra["cancelled"] = True
+            elif run.status == "timeout":
+                raise _ActionFailure(
+                    "exec_timeout", _timeout_message(run), code=CODE_ACTION_EXEC_FAILED
+                )
+            elif run.exit_code not in (0, None):
+                detail = _last_line(run.stderr)
+                raise _ActionFailure(
+                    "exec_failed",
+                    _exit_code_message(run, detail),
+                    code=CODE_ACTION_EXEC_FAILED,
+                )
         else:
             await _send_ack(conn, item)
             if detached:

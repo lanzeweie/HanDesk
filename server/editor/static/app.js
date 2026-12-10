@@ -31,7 +31,16 @@
 
     // 卡片上的标题、说明各占一行：手机半宽卡一行只放得下十来个字，超了就撑破排版。
     // 输入框的 maxlength 拦得住手敲，拦不住粘贴导入和回填，所以数据层再收一道。
-    const LIMITS = { title: 12, subtitle: 24 };
+    // 字数不再当限制用：写多长都收，卡上超出就省略（line-clamp 兜底），布局不会坏。
+    // SUGGEST 只是计数器上的建议值——半宽与整行能塞下的字数不一样，整行正好翻倍。
+    const SUGGEST = { title: 15, subtitle: 34 };
+    const SUGGEST_WIDE = { title: 30, subtitle: 68 };
+    // DEFENSE 是最后的防线：误粘一整篇文章进来时，别让 orderlist 和广播被撑爆。
+    const DEFENSE = { title: 200, subtitle: 400 };
+
+    function suggestOf(item) {
+        return item && item.span === 2 ? SUGGEST_WIDE : SUGGEST;
+    }
 
     const ICON_LABEL = {};
     ICON_GROUPS.forEach((group) => {
@@ -66,6 +75,12 @@
         return 'circle';
     }
 
+    /** 图片链接一律经本机服务端代理：拉取、校验、SVG 清洗都在服务端做一次，
+        编辑器里能看见的图，手机端拿到的就是同一份缓存。 */
+    function iconProxy(url) {
+        return '/editor/api/icon-preview?url=' + encodeURIComponent(String(url || '').trim());
+    }
+
     function icon(name, cls) {
         const body = SVG[name] || SVG.circle || '';
         return (
@@ -79,7 +94,7 @@
         const s = String(value || '').trim();
         if (isIconUrl(s)) {
             return (
-                '<img class="custom-icon-img' + (cls ? ' ' + cls : '') + '" src="' + esc(s) +
+                '<img class="custom-icon-img' + (cls ? ' ' + cls : '') + '" src="' + esc(iconProxy(s)) +
                 '" alt="" referrerpolicy="no-referrer" decoding="async"' +
                 ' onerror="this.style.display=\'none\';if(this.nextElementSibling)this.nextElementSibling.style.display=\'\'" />' +
                 '<svg class="i' + (cls ? ' ' + cls : '') + '" style="display:none" viewBox="0 0 24 24" fill="none" ' +
@@ -156,7 +171,11 @@
 
     function toneVars(item) {
         const hex = accentHex(item);
-        return 'style="--tone:' + hex + ';--tone-soft:' + hexToSoft(hex) + '"';
+        return (
+            'style="--tone:' + hex +
+            ';--tone-soft:' + hexToSoft(hex) +
+            ';--tone-line:' + hexLine(hex) + '"'
+        );
     }
 
     function toast(text) {
@@ -307,6 +326,7 @@
 
     // ------------------------------------------------------------ 手机预览
 
+    /** 手机端那张卡的三段式：上区（图标 + 标题 / 说明）、下区（状态行或滑轨）。 */
     function cardMarkup(item) {
         const wide = item.span === 2;
         const picked = item.action_id === state.selectedId;
@@ -314,28 +334,47 @@
         const max = num(item.max, 100);
         const value = num(item.value, min);
         const fill = max > min ? Math.round(((value - min) / (max - min)) * 100) : 50;
+        const isOn = item.type === 'toggle' && !!item.value;
+        const custom = isIconUrl(item.icon);
 
-        let corner = '<span class="card-chevron">' + icon('chevron-right') + '</span>';
-        if (item.type === 'toggle') {
-            corner = '<span class="card-switch' + (value ? ' on' : '') + '"></span>';
-        } else if (item.type === 'slider') {
+        let corner = '';
+        let foot = '';
+        if (item.type === 'slider') {
             corner = '<span class="card-value">' + esc(value) + esc(item.unit || '') + '</span>';
+            foot = '<div class="card-bar" style="--fill:' + fill + '%"></div>';
+        } else if (item.type === 'toggle') {
+            // 状态交给底栏那一行，卡内不再放小拨动开关（规范 §3）。
+            foot =
+                '<span class="card-state' + (isOn ? ' is-on' : '') + '">' +
+                '<span class="card-dot"></span>' +
+                T(isOn ? '已开启' : '已关闭') +
+                '</span>';
         } else if (item.require_confirm) {
-            corner = '<span class="card-flag">' + T('需确认') + '</span>';
+            foot = '<span class="card-flag">' + T('需确认') + '</span>';
         }
+        // 等待完成有回执能翻，给箭头；启动即走点完就散，不给。
+        if (item.type !== 'slider' && item.type !== 'toggle' && item._wait) {
+            // 只有箭头时也要贴在右下：撑一个弹性空位，别让它跑到左下角。
+            if (!foot) foot = '<span class="card-foot-pad"></span>';
+            foot += '<span class="card-chevron">' + icon('chevron-right') + '</span>';
+        }
+        // 没有底栏的卡把下半张让给说明：两行变三行。
 
         return (
-            '<div class="card' + (wide ? ' wide' : '') + (picked ? ' picked' : '') + '">' +
-            '<div class="card-top">' +
-            '  <span class="card-icon' + (isIconUrl(item.icon) ? ' is-custom' : '') + '"' +
-            (isIconUrl(item.icon) ? '' : ' ' + toneVars(item)) + '>' + iconMarkup(item.icon) + '</span>' +
+            '<div class="card' + (wide ? ' wide' : '') + (picked ? ' picked' : '') +
+            (isOn ? ' is-on' : '') + '" ' + toneVars(item) + '>' +
+            '<div class="card-body">' +
+            '  <div class="card-head">' +
+            '    <span class="card-icon' + (custom ? ' is-custom' : '') + '">' +
+            iconMarkup(item.icon) + '</span>' +
+            '    <div class="card-title">' + esc(item.title || T('未命名')) + '</div>' +
             corner +
+            '  </div>' +
+            (item.subtitle
+                ? '  <div class="card-sub' + (foot ? '' : ' is-loose') + '">' + esc(item.subtitle) + '</div>'
+                : '') +
             '</div>' +
-            '<div>' +
-            '  <div class="card-title">' + esc(item.title || T('未命名')) + '</div>' +
-            '  <div class="card-sub">' + esc(item.subtitle || '') + '</div>' +
-            '</div>' +
-            (item.type === 'slider' ? '<div class="card-bar" style="--fill:' + fill + '%"></div>' : '') +
+            (foot ? '<div class="card-foot' + (item.type === 'slider' ? ' is-bar' : '') + '">' + foot + '</div>' : '') +
             '</div>'
         );
     }
@@ -365,10 +404,13 @@
         $('btn-export').disabled = !item;
         if (!item) return;
 
-        $('f-title').value = clampText(item.title || '', LIMITS.title);
-        $('f-subtitle').value = clampText(item.subtitle || '', LIMITS.subtitle);
-        paintCount('f-title', LIMITS.title);
-        paintCount('f-subtitle', LIMITS.subtitle);
+        // 回填不按当前宽度重截：从整行切到半宽时把已有文字砍掉，等于替用户丢内容。
+        // 计数器显示的是建议值，不是上限。
+        const tips = suggestOf(item);
+        $('f-title').value = item.title || '';
+        $('f-subtitle').value = item.subtitle || '';
+        paintCount('f-title', tips.title);
+        paintCount('f-subtitle', tips.subtitle);
         $('icon-name').textContent = iconLabelText(item.icon);
         $('icon-preview').innerHTML = iconMarkup(item.icon);
         applyAccent(item);
@@ -386,6 +428,15 @@
         const g = parseInt(value.slice(2, 4), 16);
         const b = parseInt(value.slice(4, 6), 16);
         return 'rgba(' + r + ',' + g + ',' + b + ',0.1)';
+    }
+
+    /** 开启态卡片的描边色：比 soft 重一点，才看得出是「这一张」被点亮。 */
+    function hexLine(hex) {
+        const value = hex.replace('#', '');
+        const r = parseInt(value.slice(0, 2), 16);
+        const g = parseInt(value.slice(2, 4), 16);
+        const b = parseInt(value.slice(4, 6), 16);
+        return 'rgba(' + r + ',' + g + ',' + b + ',0.3)';
     }
 
     // ------------------------------------------------------------ 颜色选择器
@@ -649,9 +700,9 @@
         );
     }
 
-    function inlineItem(label, help, control) {
+    function inlineItem(label, help, control, extraClass) {
         return (
-            '<div class="inline-item">' +
+            '<div class="inline-item' + (extraClass ? ' ' + extraClass : '') + '">' +
             '<span class="label"' + (help ? ' data-help="' + esc(T(help)) + '"' : '') + '>' + esc(T(label)) + '</span>' +
             control +
             '</div>'
@@ -697,13 +748,16 @@
                 { value: 'normal', label: '显示' },
             ], hidden, 'sm', false));
 
+        // 启动即走下没有回执可言：进程在后台自己跑，手机端也不消费它的输出。
+        const receiptOff = !item._wait;
         markup += inlineItem('显示回执',
-            '打开后，手机上这张卡片能看到每次执行的时间、退出码和输出。' +
-            '运行方式选「等待完成」时，输出会边跑边刷到手机上；选「启动即走」时，跑完记一条。',
+            '仅在「等待完成」下可用。打开后，手机端实时显示命令输出、退出码和耗时。',
             '<div class="inline-switch">' +
             '<button class="switch" id="f-receipt" role="switch" aria-checked="' +
-            (item._receipt ? 'true' : 'false') + '"></button>' +
-            '</div>');
+            (item._receipt && !receiptOff ? 'true' : 'false') + '"' +
+            (receiptOff ? ' disabled' : '') + '></button>' +
+            '</div>',
+            receiptOff ? 'is-disabled' : '');
 
         // 手机端只在按钮卡上弹确认：开关和滑块没有这一层，配置项也就不给。
         if (item.type === 'button') {
@@ -729,16 +783,11 @@
 
     /** 回执这条线最容易踩的坑：程序不自己退出，就永远没有回执。 */
     function receiptNote(item) {
-        if (!item._receipt) return '';
-        if (item._wait) {
-            return T(
-                '命令要自己退出才有回执。连续 60 秒没有任何输出会当成卡住停掉；' +
-                    '任务管理器这类一直不关的程序会跑满 5 分钟被强制结束。'
-            );
-        }
+        // 启动即走没有回执，这条说明只在「等待完成 + 开了回执」时才有意义。
+        if (!item._wait || !item._receipt) return '';
         return T(
-            '程序一起来就先回一条「已启动」。真正的回执要等它自己退出，' +
-                '任务管理器这类可能永远等不到。'
+            '命令要自己退出才有回执。连续 60 秒没有任何输出会当成卡住停掉；' +
+                '任务管理器这类一直不关的程序会跑满 5 分钟被强制结束。'
         );
     }
 
@@ -748,6 +797,19 @@
         const text = receiptNote(item);
         note.textContent = text;
         note.classList.toggle('hidden', !text);
+    }
+
+    /** 切换运行方式后同步回执开关：启动即走一律置灰并取消勾选。 */
+    function paintReceiptState(item) {
+        const button = $('f-receipt');
+        if (!button) return;
+        const off = !item._wait;
+        if (off) item._receipt = false;
+        button.disabled = off;
+        button.setAttribute('aria-checked', item._receipt ? 'true' : 'false');
+        const row = button.closest('.inline-item');
+        if (row) row.classList.toggle('is-disabled', off);
+        paintReceiptNote(item);
     }
 
     function renderExec(item) {
@@ -1105,8 +1167,8 @@
         const kind = item.type === 'toggle' || item.type === 'slider' ? item.type : 'button';
         const out = {
             action_id: item.action_id,
-            title: clampText((item.title || '').trim(), LIMITS.title) || T('未命名'),
-            subtitle: clampText((item.subtitle || '').trim(), LIMITS.subtitle),
+            title: clampText((item.title || '').trim(), DEFENSE.title) || T('未命名'),
+            subtitle: clampText((item.subtitle || '').trim(), DEFENSE.subtitle),
             icon: normalizeIcon(item.icon),
             accent: tone(item),
             type: kind,
@@ -1138,7 +1200,7 @@
         out._shell = item._shell === 'powershell' ? 'powershell' : 'cmd';
         out._wait = !!item._wait;
         out._hidden = item._hidden !== false;
-        out._receipt = !!item._receipt;
+        out._receipt = out._wait && !!item._receipt;
         return out;
     }
 
@@ -1284,17 +1346,17 @@
         IMPORT_KEYS.forEach((key) => {
             if (source[key] !== undefined) item[key] = source[key];
         });
-        item.title = clampText(String(item.title).trim(), LIMITS.title);
-        item.subtitle = clampText(String(item.subtitle || '').trim(), LIMITS.subtitle);
         item.icon = normalizeIcon(item.icon);
         const type = String(item.type || 'button').toLowerCase();
         item.type = ['button', 'toggle', 'slider'].indexOf(type) >= 0 ? type : 'button';
         item.span = Number(item.span) === 2 ? 2 : 1;
+        item.title = clampText(String(item.title).trim(), DEFENSE.title);
+        item.subtitle = clampText(String(item.subtitle || '').trim(), DEFENSE.subtitle);
         item.require_confirm = !!item.require_confirm;
         item._shell = item._shell === 'powershell' ? 'powershell' : 'cmd';
         item._wait = !!item._wait;
         item._hidden = item._hidden !== false;
-        item._receipt = !!item._receipt;
+        item._receipt = item._wait && !!item._receipt;
         if (item.type === 'toggle') {
             item.value = !!item.value;
         } else if (item.type === 'slider') {
@@ -1478,7 +1540,7 @@
 
         if (!url) {
             box.innerHTML = icon('link');
-            hint.textContent = T('输入 http(s) 图片链接，自带色彩不叠加底色');
+            hint.textContent = T('输入 http(s) 图片或 SVG 链接，自带色彩不叠加底色');
             applyBtn.disabled = true;
             return;
         }
@@ -1509,7 +1571,7 @@
         };
         box.innerHTML = '';
         box.appendChild(img);
-        img.src = url;
+        img.src = iconProxy(url);
     }
 
     function applyIconUrl() {
@@ -1598,30 +1660,33 @@
 
     // ------------------------------------------------------------ 事件绑定
 
-    function bindForm() {
-        $('f-title').addEventListener('input', (event) => {
+    /** 文本输入：拼音还在组合时一个字都不动，等 compositionend 再收口。
+        在组合态里改 value 会把挂在上面的拼音整段打断——表现就是「拼音没落地，
+        前面已经打好的字也被吃掉」。HTML 的 maxlength 有同样毛病，所以输入框上不挂它。 */
+    function bindTextInput(inputId, field) {
+        const input = $(inputId);
+        const commit = (node) => {
             const item = current();
             if (!item) return;
-            const value = clampText(event.target.value, LIMITS.title);
-            if (value !== event.target.value) event.target.value = value;
-            item.title = value;
-            paintCount('f-title', LIMITS.title);
+            // 只守 DEFENSE 那道防线；建议值只喂给计数器，不拿来截字。
+            const value = clampText(node.value, DEFENSE[field]);
+            if (value !== node.value) node.value = value;
+            item[field] = value;
+            paintCount(inputId, suggestOf(item)[field]);
             markDirty(true);
             renderList();
             renderPreview();
+        };
+        input.addEventListener('input', (event) => {
+            if (event.isComposing) return;
+            commit(event.target);
         });
+        input.addEventListener('compositionend', (event) => commit(event.target));
+    }
 
-        $('f-subtitle').addEventListener('input', (event) => {
-            const item = current();
-            if (!item) return;
-            const value = clampText(event.target.value, LIMITS.subtitle);
-            if (value !== event.target.value) event.target.value = value;
-            item.subtitle = value;
-            paintCount('f-subtitle', LIMITS.subtitle);
-            markDirty(true);
-            renderList();
-            renderPreview();
-        });
+    function bindForm() {
+        bindTextInput('f-title', 'title');
+        bindTextInput('f-subtitle', 'subtitle');
 
         // 颜色卡片：预设、自定义滑块、手输色值都会派 color-change
         const colorPicker = document.querySelector('[data-color-picker]');
@@ -1669,6 +1734,10 @@
             item.span = button.dataset.value === '2' ? 2 : 1;
             markDirty(true);
             paintSegmented('f-width', item.span);
+            // 建议值跟着宽度走：半宽 15/34，整行 30/68。已有文字不砍，只刷新计数器。
+            const tips = suggestOf(item);
+            paintCount('f-title', tips.title);
+            paintCount('f-subtitle', tips.subtitle);
             renderPreview();
         });
 
@@ -1740,6 +1809,7 @@
 
             const receiptSwitch = event.target.closest('#f-receipt');
             if (receiptSwitch) {
+                if (receiptSwitch.disabled || !item._wait) return;
                 item._receipt = !item._receipt;
                 receiptSwitch.setAttribute('aria-checked', item._receipt ? 'true' : 'false');
                 markDirty(true);
@@ -1756,7 +1826,9 @@
                 item._shell = value;
             } else if (group.id === 'f-mode') {
                 item._wait = value === 'wait';
-                paintReceiptNote(item);
+                paintReceiptState(item);
+                // 运行方式决定卡片有没有右下角那个箭头，预览必须跟着重画。
+                renderPreview();
             } else if (group.id === 'f-window') {
                 item._hidden = value !== 'normal';
             } else {

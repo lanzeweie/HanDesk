@@ -40,12 +40,12 @@
         '导出': 'Export',
         '删除': 'Delete',
         '标题': 'Title',
-        '卡片上最显眼的一行字，四个到八个字最好认，最多 12 个字。':
-            'The most visible line on the card. Four to eight characters read best; 12 max.',
+        '卡片上最显眼的一行字，四个到八个字最好认。建议半宽 15 个字、整行 30 个字，写长了卡上直接省略。':
+            'The most visible line on the card. Four to eight characters read best; 15 on a half-width card, 30 on a full row, and anything longer is clipped on the card.',
         '一键锁屏': 'Lock screen',
         '说明': 'Description',
-        '标题下面的一行小字，写清什么时候用它，最多 24 个字。':
-            'A short line under the title: when should you use this? 24 characters max.',
+        '标题下面的一行小字，写清什么时候用它。建议半宽 34 个字、整行 68 个字，写长了卡上直接省略。':
+            'A short line under the title: when should you use this? 34 characters on a half-width card, 68 on a full row; anything longer is clipped.',
         '离开座位时快速锁定': 'Lock it when you step away',
         '图标': 'Icon',
         '手机上显示的图标，点开可以按分组找，也能搜名字。':
@@ -55,8 +55,8 @@
         '内置图标': 'Built-in',
         '图片链接': 'Image URL',
         '自定义图片': 'Custom image',
-        '输入 http(s) 图片链接，自带色彩不叠加底色':
-            'Enter an http(s) image URL. Shown in original colours without a tint background.',
+        '输入 http(s) 图片或 SVG 链接，自带色彩不叠加底色':
+            'Enter an http(s) image or SVG URL. Shown in original colours without a tint background.',
         '使用这个图标': 'Use this icon',
         '请输入有效的 http:// 或 https:// 图片链接':
             'Enter a valid http:// or https:// image URL',
@@ -118,8 +118,8 @@
         '隐藏': 'Hidden',
         '显示': 'Visible',
         '显示回执': 'Show output',
-        '打开后，手机上这张卡片能看到每次执行的时间、退出码和输出。运行方式选「等待完成」时，输出会边跑边刷到手机上；选「启动即走」时，跑完记一条。':
-            'When on, the card on the phone shows time, exit code and output for each run. With “Wait for it” the output streams live; with “Launch and go” it records one entry after the run.',
+        '仅在「等待完成」下可用。打开后，手机端实时显示命令输出、退出码和耗时。':
+            'Available only in “Wait for it” mode. Streams live output, exit code and duration to the phone.',
         '安全确认': 'Confirm first',
         '打开后，手机上执行前先弹一次确认框，点「确定」才执行。':
             'When on, the phone asks for confirmation before running.',
@@ -127,8 +127,6 @@
         '确定要关机吗？': 'Shut down now?',
         '命令要自己退出才有回执。连续 60 秒没有任何输出会当成卡住停掉；任务管理器这类一直不关的程序会跑满 5 分钟被强制结束。':
             'A command must exit to produce output. 60 seconds without output counts as stuck; programs that never close (like Task Manager) are stopped at 5 minutes.',
-        '程序一起来就先回一条「已启动」。真正的回执要等它自己退出，任务管理器这类可能永远等不到。':
-            'You get a “started” reply right away. The real result waits for the command to exit — which may never happen for Task Manager.',
         '打开时执行': 'Command on',
         '开关从「关」拨到「开」时，电脑跑的这条命令。':
             'Runs on this computer when the toggle goes from off to on.',

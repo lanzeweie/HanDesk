@@ -32,6 +32,7 @@ from community import routes as community_routes
 from discovery.mdns import MDNSService
 from editor.routes import router as editor_router
 from monitor import hw_monitor
+import icon_cache
 import ws_handler
 from auth import pairing
 
@@ -240,6 +241,8 @@ async def _lifespan(app: FastAPI):
     _runtime.loop = loop
     ws_handler.set_event_loop(loop)
     hw_monitor.start(loop)
+    # 图标缓存在启动时就预热：手机第一次连上时直接命中磁盘，不用等第一次重绘。
+    await asyncio.to_thread(icon_cache.warm, store.load_orderlist())
     logger.info("WebSocket 服务已就绪（端口 %s）", _runtime.effective_port)
     try:
         yield
@@ -249,6 +252,7 @@ async def _lifespan(app: FastAPI):
 
 app = FastAPI(title="HanDeck", version=store.SERVER_VERSION, lifespan=_lifespan)
 app.include_router(ws_handler.router)
+app.include_router(icon_cache.router)
 app.include_router(editor_router)
 app.include_router(community_routes.router)
 

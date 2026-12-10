@@ -401,6 +401,10 @@ def touch_device(device_id: str) -> None:
 _ICON_NAME_RE = re.compile(r"^[a-z0-9-]{1,32}$")
 _ICON_URL_MAX = 512
 _ICON_URL_FORBIDDEN = re.compile(r'[\s"\'<>\x00-\x1f\x7f]')
+# 编辑器已经不限制用户写多少字（卡上超了直接省略）。这两道只是数据层的兜底：
+# 手改 orderlist.json 或社区导入塞进来一整篇文章时，别让广播和手机端被撑爆。
+_TITLE_MAX = 200
+_SUBTITLE_MAX = 400
 
 
 def _normalize_icon(value: Any) -> str:
@@ -425,8 +429,8 @@ def _normalize_order_item(item: Any) -> dict[str, Any] | None:
         return None
     normalized = dict(item)
     normalized["action_id"] = action_id
-    normalized["title"] = str(item.get("title") or action_id)
-    normalized["subtitle"] = str(item.get("subtitle") or "")
+    normalized["title"] = str(item.get("title") or action_id)[:_TITLE_MAX]
+    normalized["subtitle"] = str(item.get("subtitle") or "")[:_SUBTITLE_MAX]
     # icon 会进手机端的 HTML 属性或 img src，只放行内置图标名和安全的 http(s) 链接。
     normalized["icon"] = _normalize_icon(item.get("icon"))
     # accent 会拼进手机端的 style 变量（--tone-rgb），只放行四个预设名和 #rrggbb，
@@ -440,7 +444,10 @@ def _normalize_order_item(item: Any) -> dict[str, Any] | None:
     normalized["type"] = item_type if item_type in ("button", "toggle", "slider") else "button"
     # 开了回执的动作，执行完会把输出留在内存里给手机端看；这个标记要下发，
     # 客户端靠它决定这张卡要不要给出「历史」入口。
-    normalized["_receipt"] = bool(item.get("_receipt", False))
+    # 回执只对「等待完成」有意义：启动即走的进程在后台自己跑，手机端不消费它的输出，
+    # 服务端那条监管分支还会把无输出的 GUI 程序当成卡住杀掉。这里在数据层先对齐，
+    # 历史配置读出来就自动归零，不用等编辑器再保存一次。
+    normalized["_receipt"] = bool(item.get("_receipt", False)) and bool(item.get("_wait", False))
     # 宽度只认 1 / 2：手机端拿 `span === 2` 判整行，字符串 "2" 会被当成半宽。
     try:
         span = int(item.get("span"))
@@ -477,10 +484,18 @@ def save_orderlist(items: list[dict[str, Any]]) -> bool:
 
 
 def public_orderlist() -> list[dict[str, Any]]:
-    """下发给客户端的净化视图：剔除 `_exec` / `_handler`。"""
+    """下发给客户端的净化视图：剔除 `_exec` / `_handler`，外链图标换成本机缓存地址。"""
+    import icon_cache  # 延迟导入：icon_cache 反过来要读这个模块的 DATA_DIR
+
+    items = load_orderlist()
+    # 每次下发都重置白名单：用户删掉或换掉的图标不该继续对外服务。
+    icon_cache.sync(items)
     view = []
-    for item in load_orderlist():
-        view.append({k: v for k, v in item.items() if k not in PRIVATE_FIELDS})
+    for item in items:
+        row = {k: v for k, v in item.items() if k not in PRIVATE_FIELDS}
+        if icon_cache.is_remote_icon(row.get("icon")):
+            row["icon"] = icon_cache.public_icon(row["icon"])
+        view.append(row)
     return view
 
 

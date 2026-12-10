@@ -14,11 +14,12 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 
 from config import store
 from control import process
 
+import icon_cache
 import i18n
 import netguard
 
@@ -109,6 +110,25 @@ async def get_state(request: Request) -> dict:
     }
 
 
+@router.get("/api/icon-preview")
+async def icon_preview(url: str, request: Request) -> Response:
+    """图片链接的即时预览：复用服务端同一套拉取、校验与 SVG 清洗。
+
+    走本机守门：这个接口能让这台电脑去请求任意外链，不能给局域网留口子。
+    编辑器里显示「图片可用」就等于服务端已经能拉到、也认得这个格式。
+    """
+    netguard.require_local(request, _LOCAL_ONLY)
+    if not icon_cache.is_remote_icon(url):
+        raise HTTPException(status_code=400, detail="Not an image URL")
+    try:
+        ext, data = await asyncio.to_thread(icon_cache.preview_bytes, url)
+    except icon_cache.IconFetchError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    headers = icon_cache.response_headers(ext)
+    headers["Cache-Control"] = "no-store"  # 换了链接要立刻看到结果，别吃缓存
+    return Response(content=data, media_type=icon_cache.media_type(ext), headers=headers)
+
+
 @router.put("/api/orderlist")
 async def put_orderlist(request: Request) -> dict:
     netguard.require_local(request, _LOCAL_ONLY)
@@ -125,6 +145,10 @@ async def put_orderlist(request: Request) -> dict:
     if not store.save_orderlist(items):
         raise HTTPException(status_code=500, detail=i18n.t("写入 orderlist.json 失败"))
 
+    saved = store.load_orderlist()
+    # 刚配好的外链图标先拉一遍：手机下一次重绘直接命中磁盘，不会先闪一下破图。
+    icon_cache.warm(saved)
+
     # 让手机立刻拿到新卡片（watchdog 也会触发一次，重复推送无害）。
     try:
         import ws_handler
@@ -133,7 +157,7 @@ async def put_orderlist(request: Request) -> dict:
     except Exception:  # pragma: no cover - 推送失败不影响保存
         pass
 
-    return {"ok": True, "items": store.load_orderlist()}
+    return {"ok": True, "items": saved}
 
 
 # --------------------------------------------------------------------------- #

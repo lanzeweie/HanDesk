@@ -209,7 +209,8 @@ def _parse_card(raw: object) -> dict:
         "span": 2 if _number(source.get("span"), 1) == 2 else 1,
         "_wait": _flag(source.get("_wait")),
         "_hidden": _flag(source.get("_hidden"), default=True),
-        "_receipt": _flag(source.get("_receipt")),
+        # 回执只对「等待完成」有效，社区卡片里带 _receipt 的启动即走一律不算数。
+        "_receipt": _flag(source.get("_receipt")) and _flag(source.get("_wait")),
     }
 
     if kind == "toggle":
