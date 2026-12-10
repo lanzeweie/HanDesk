@@ -25,9 +25,8 @@ import i18n
 logger = logging.getLogger(__name__)
 
 # 以下都是逻辑像素，实际尺寸经 theme.dp() 按当前屏幕 DPI 换算。
-_QR_PIXELS = 250
-_QR_MIN_PIXELS = 130  # 屏幕实在放不下时二维码缩到这个边长，再小手机就扫不动了
-_QR_CARD_PADDING = 16
+_QR_PIXELS = 250  # 二维码设计边长；白卡上限 = 它 + 两侧 _QR_CARD_PADDING
+_QR_CARD_PADDING = 16  # 白卡与二维码之间的留白
 _WINDOW_WIDTH = 400
 _WINDOW_HEIGHT = 540
 _SCREEN_MARGIN = 12  # 窗口与屏幕边缘至少留出的空隙
@@ -282,6 +281,92 @@ class _ThinBar(wx.Control):
         gc.DrawRoundedRectangle(0, 0, max(filled, float(height)), height, radius)
 
 
+class _QrCard(wx.Control):
+    """白卡 + 居中二维码，尺寸全交给 sizer，缩放留到 paint 时按实际像素算。
+
+    高 DPI 下 sizer 报的 best size 和真实物理像素对不上，靠 best size 反推会把码
+    一路压到看不清，所以这里一个 best size 都不读：卡最多长到设计尺寸，空间不够
+    才跟着短边缩；卡片会让出全部剩余空间，屏幕再矮也不会把下面的倒计时挤出去。
+    """
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        image: wx.Image,
+        *,
+        radius: int,
+        padding: int,
+        max_side: int,
+        fill: str,
+        border: str,
+        backdrop: str = theme.SURFACE,
+    ) -> None:
+        super().__init__(parent, style=wx.BORDER_NONE)
+        self._image = image
+        self._radius = radius
+        self._padding = padding
+        self._max_side = max_side
+        self._fill = fill
+        self._border = border
+        self._backdrop = backdrop
+        self._bitmap: wx.Bitmap | None = None
+        self._bitmap_edge = 0
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.SetBackgroundColour(backdrop)
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Bind(wx.EVT_SIZE, self._on_size)
+
+    def _square(self) -> tuple[int, int, int]:
+        """返回居中正方形的边长与左上角：卡最多长到设计尺寸，装不下才跟着短边缩。"""
+        width, height = self.GetSize()
+        if width <= 0 or height <= 0:
+            return 0, 0, 0
+        side = min(width, height, self._max_side)
+        return side, (width - side) // 2, (height - side) // 2
+
+    def _scaled_bitmap(self, edge: int) -> wx.Bitmap:
+        """二维码是纯黑白像素，必须邻近插值：平滑插值会在模块边缘糊出灰边。"""
+        edge = max(edge, 1)
+        if self._bitmap is None or edge != self._bitmap_edge:
+            self._bitmap = wx.Bitmap(
+                self._image.Scale(edge, edge, wx.IMAGE_QUALITY_NEAREST)
+            )
+            self._bitmap_edge = edge
+        return self._bitmap
+
+    def _on_size(self, event: wx.SizeEvent) -> None:
+        self.Refresh()
+        event.Skip()
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.PaintDC(self)
+        dc.SetBackground(wx.Brush(self._backdrop))
+        dc.Clear()
+
+        side, left, top = self._square()
+        if side < 2:
+            return
+
+        # 圆角半径不能超过边长的一半，否则极小尺寸下 GDI+ 会拿非法半径去画。
+        radius = min(self._radius, (side - 1.0) / 2.0)
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is not None:
+            gc.SetBrush(wx.Brush(self._fill))
+            gc.SetPen(wx.Pen(self._border, 1))
+            gc.DrawRoundedRectangle(
+                left + 0.5, top + 0.5, side - 1.0, side - 1.0, radius
+            )
+            # 位图要走回 GDI 画：GDI+ 缩放会插值糊边，二维码糊了就扫不动。
+            del gc
+
+        edge = side - self._padding * 2
+        if edge <= 0:
+            return
+        dc.DrawBitmap(
+            self._scaled_bitmap(edge), left + self._padding, top + self._padding, False
+        )
+
+
 class PairingWindow(BaseFrame):
     def __init__(
         self,
@@ -304,10 +389,6 @@ class PairingWindow(BaseFrame):
         self._start_session = start_session
         self._total_seconds = max(session.remaining, 1)
         self._preferred_height = theme.dp(self, _WINDOW_HEIGHT)
-        self._qr_card: RoundedPanel | None = None
-        self._qr_bitmap: wx.StaticBitmap | None = None
-        self._qr_png = b""
-        self._qr_pixels = theme.dp(self, _QR_PIXELS)
 
         # 构造参数按物理像素给了初值，这里再按逻辑尺寸换算，避免高缩放下挤成一团。
         self.SetClientSize(self.FromDIP(wx.Size(_WINDOW_WIDTH, _WINDOW_HEIGHT)))
@@ -378,19 +459,15 @@ class PairingWindow(BaseFrame):
         留着旧控件只会把两页的凭据混在一个窗口里。
         """
         self._body.Clear(delete_windows=True)
-        self._qr_card = None
-        self._qr_bitmap = None
-        self._qr_png = b""
-        self._qr_pixels = theme.dp(self, _QR_PIXELS)
-
-        self._body.AddStretchSpacer(1)
         if self._view == "qr":
             self._build_qr_content(self._panel, self._body)
         elif self._view == "pin":
+            # 口令页内容高度固定，上下留白把它顶到中间。
+            self._body.AddStretchSpacer(1)
             self._build_pin_content(self._panel, self._body)
+            self._body.AddStretchSpacer(1)
         else:
             self._build_download_content(self._panel, self._body)
-        self._body.AddStretchSpacer(1)
         self._panel.Layout()
 
     def _build_qr_content(self, panel: wx.Window, root: wx.BoxSizer) -> None:
@@ -398,7 +475,7 @@ class PairingWindow(BaseFrame):
         theme.style_text(
             heading, size=15, colour=theme.TEXT, bold=True, background=theme.SURFACE
         )
-        root.Add(heading, 0, wx.ALIGN_CENTER_HORIZONTAL)
+        root.Add(heading, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, theme.dp(self, 16))
 
         subtitle = wx.StaticText(
             panel,
@@ -419,37 +496,46 @@ class PairingWindow(BaseFrame):
         self._add_qr_card(panel, root, self.session.qr_url or "")
 
     def _add_qr_card(self, panel: wx.Window, root: wx.BoxSizer, text: str) -> None:
-        """把 text 编成二维码塞进白色圆角卡。生成失败就在卡里写一行错误，不让窗口跟着崩。"""
-        card = RoundedPanel(
-            panel,
-            radius=theme.dp(self, 16),
-            fill=theme.BG,
-            border=theme.BORDER_SOFT,
-            backdrop=theme.SURFACE,
-        )
-        card_inner = wx.BoxSizer(wx.VERTICAL)
+        """把 text 编成二维码塞进白卡。生成失败就写一行错误，不让窗口跟着崩。
+
+        卡片吃满 body 的剩余高度，但白卡自己封顶在设计尺寸：窗口再高也不会被撑大，
+        再矮也只是卡跟着缩，不会再出现「溢出就压码」那套反推。
+        """
         try:
             from auth.pairing import qr_png_bytes
 
-            self._qr_png = qr_png_bytes(text)
-            bitmap = wx.StaticBitmap(card, bitmap=wx.Bitmap(self._qr_image(self._qr_pixels)))
-            bitmap.SetBackgroundColour(theme.BG)
-            card_inner.Add(bitmap, 0, wx.ALL, theme.dp(self, _QR_CARD_PADDING))
-            self._qr_card = card
-            self._qr_bitmap = bitmap
+            image = wx.Image(io.BytesIO(qr_png_bytes(text)))
+            if not image.IsOk():
+                raise ValueError("二维码图片解码失败")
+            pad = theme.dp(self, _QR_CARD_PADDING)
+            card: wx.Window = _QrCard(
+                panel,
+                image,
+                radius=theme.dp(self, 16),
+                padding=pad,
+                max_side=pad * 2 + theme.dp(self, _QR_PIXELS),
+                fill=theme.BG,
+                border=theme.BORDER_SOFT,
+                backdrop=theme.SURFACE,
+            )
         except Exception:
             logger.exception("生成二维码失败")
+            card = RoundedPanel(
+                panel,
+                radius=theme.dp(self, 16),
+                fill=theme.BG,
+                border=theme.BORDER_SOFT,
+                backdrop=theme.SURFACE,
+            )
+            inner = wx.BoxSizer(wx.VERTICAL)
             error = wx.StaticText(card, label=i18n.t("二维码生成失败，请查看日志"))
             theme.style_text(error, size=9.5, colour=theme.DANGER, background=theme.BG)
-            card_inner.Add(error, 0, wx.ALL, theme.dp(self, _QR_CARD_PADDING))
+            inner.Add(error, 0, wx.ALL, theme.dp(self, _QR_CARD_PADDING))
+            card.SetSizerAndFit(inner)
+            root.Add(card, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, theme.dp(self, 20))
+            return
 
-        card.SetSizerAndFit(card_inner)
-        root.Add(
-            card,
-            0,
-            wx.ALIGN_CENTER_HORIZONTAL | wx.TOP,
-            theme.dp(self, 20),
-        )
+        root.Add(card, 1, wx.EXPAND | wx.TOP, theme.dp(self, 20))
 
     def _build_pin_content(self, panel: wx.Window, root: wx.BoxSizer) -> None:
         heading = wx.StaticText(panel, label=i18n.t("在手机上输入这 6 位数字"))
@@ -505,7 +591,7 @@ class PairingWindow(BaseFrame):
         theme.style_text(
             heading, size=15, colour=theme.TEXT, bold=True, background=theme.SURFACE
         )
-        root.Add(heading, 0, wx.ALIGN_CENTER_HORIZONTAL)
+        root.Add(heading, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, theme.dp(self, 16))
 
         subtitle = wx.StaticText(
             panel,
@@ -535,7 +621,6 @@ class PairingWindow(BaseFrame):
             self._segments.SetSelected(view)
             self._set_countdown_visible(False)
             self._build_body()
-            self._fit_qr_to_height()
             self._panel.Layout()
             return
 
@@ -551,7 +636,6 @@ class PairingWindow(BaseFrame):
         self._segments.SetSelected(view)
         self._set_countdown_visible(True)
         self._build_body()
-        self._fit_qr_to_height()
         self._refresh_countdown()
 
     def _set_countdown_visible(self, visible: bool) -> None:
@@ -563,49 +647,6 @@ class PairingWindow(BaseFrame):
     # 尺寸自适应
     # ------------------------------------------------------------------ #
 
-    def _qr_image(self, pixels: int) -> wx.Image:
-        """按目标边长重出二维码位图。
-
-        二维码是纯黑白像素，必须用邻近插值：平滑插值会在模块边缘糊出灰边，扫不出来。
-        """
-        image = wx.Image(io.BytesIO(self._qr_png))
-        if not image.IsOk():
-            raise ValueError("二维码图片解码失败")
-        return image.Scale(pixels, pixels, wx.IMAGE_QUALITY_NEAREST)
-
-    def _resize_qr(self, pixels: int) -> None:
-        if self._qr_bitmap is None or pixels == self._qr_pixels:
-            return
-        self._qr_pixels = pixels
-        bitmap = wx.Bitmap(self._qr_image(pixels))
-        self._qr_bitmap.SetBitmap(bitmap)
-        self._qr_bitmap.SetMinSize(bitmap.GetSize())
-        self._qr_bitmap.InvalidateBestSize()
-
-        card = self._qr_card
-        if card is not None:
-            # 卡片尺寸自己钉死：光靠 sizer.Fit() 会被上下两层缓存的 best size 挡住。
-            face = pixels + theme.dp(self, _QR_CARD_PADDING) * 2
-            card.SetMinSize(wx.Size(face, face))
-            card.SetSize(wx.Size(face, face))
-            card.InvalidateBestSize()
-
-    def _fit_qr_to_height(self) -> None:
-        """内容超出客户区时只收二维码，收到下限为止。"""
-        if self._qr_bitmap is None:
-            return
-        self._panel.InvalidateBestSize()
-        overflow = self._panel.GetBestSize().height - self.GetClientSize().height
-        if overflow <= 0:
-            return
-        self._resize_qr(
-            max(
-                self._qr_pixels - overflow,
-                theme.dp(self, _QR_MIN_PIXELS),
-            )
-        )
-        self._panel.InvalidateBestSize()
-
     def _work_area(self) -> wx.Rect:
         """窗口所在显示器的可用区域，已经扣掉任务栏。"""
         index = wx.Display.GetFromWindow(self)
@@ -614,11 +655,11 @@ class PairingWindow(BaseFrame):
         return wx.Display(index).GetClientArea()
 
     def _fit_to_screen(self) -> None:
-        """窗口就用设计尺寸，装不下的空间由二维码自己让出来。
+        """窗口就用设计尺寸，装不下的空间由二维码卡自己让出来。
 
-        高缩放下字体和边距一起放大，内容常常比 540 DIP 更高；但窗口跟着内容长高，
-        就会比设计稿大一圈。所以窗口尺寸只取设计值（屏幕实在放不下时才收），
-        内容溢出时只收二维码，二维码缩到下限为止。
+        高缩放下字体和边距一起放大，如果窗口跟着内容长高就会比设计稿大一圈。
+        所以窗口尺寸只取设计值（屏幕实在放不下时才收），剩余高度交给二维码卡
+        按实际像素自绘铺满。
         """
         work = self._work_area()
         margin = theme.dp(self, _SCREEN_MARGIN)
@@ -634,7 +675,7 @@ class PairingWindow(BaseFrame):
 
         self.SetClientSize(wx.Size(width, height))
         self._panel.SetSize(self.GetClientSize())
-        self._fit_qr_to_height()
+        self._panel.Layout()
         self.CentreOnScreen()
 
     # ------------------------------------------------------------------ #
