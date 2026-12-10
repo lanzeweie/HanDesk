@@ -257,6 +257,15 @@ async def put_identity(request: Request) -> dict:
     store.save_identity({"name": name})
     logger.info("设备名改为「%s」", name)
     await asyncio.to_thread(_reannounce_mdns)
+
+    # 已经连着的手机不会重连，也就收不到新的 AUTH_OK：主动推一帧，顶栏立刻跟着改。
+    try:
+        import ws_handler
+
+        ws_handler.push_server_info()
+    except Exception:  # pragma: no cover - 推送失败不影响改名
+        pass
+
     return {"name": store.get_server_name()}
 
 

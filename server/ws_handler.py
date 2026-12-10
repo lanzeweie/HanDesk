@@ -1227,6 +1227,17 @@ def push_orderlist() -> None:
     push_event("ORDERLIST_PUSH", {"items": store.public_orderlist()})
 
 
+def push_server_info() -> None:
+    """电脑改名 / 版本变更时调用。
+
+    已经连着的手机不会重连，也就收不到新的 AUTH_OK，名字得主动推过去。
+    """
+    push_event(
+        "SERVER_INFO",
+        {"server_name": store.get_server_name(), "server_version": store.SERVER_VERSION},
+    )
+
+
 def push_media_state(state: dict) -> None:
     push_event("MEDIA_UPDATED", state)
 
