@@ -146,7 +146,7 @@ class ConnectionManager:
         if previous is not None and previous is not conn:
             # 同一设备重连：旧连接直接让位，避免两条连接抢同一份 state。
             logger.info("设备 %s 重新连接，关闭旧连接", conn.device_id)
-            asyncio.create_task(self._close_quietly(previous))
+            _spawn_background(self._close_quietly(previous))
         self._active[conn.device_id] = conn
 
     def _unregister(self, conn: Connection) -> None:
@@ -747,6 +747,8 @@ async def _drain_hw_set(conn: Connection, key: int) -> None:
                 await asyncio.to_thread(apply)
             except Exception as exc:
                 logger.warning("HW_SET 执行失败: %s", exc)
+                # 失败的这一轮后面不会再有消费方，把积压值一起丢掉，别让 id(conn) 占着键。
+                _pending_hw.pop(key, None)
                 return
             # 回推真实生效值：系统可能把 72 映射成 71，不能让滑块停在乐观值上。
             await conn.send(_frame("HW_STATE_SYNC", await _hw_state_async()))
@@ -1163,19 +1165,25 @@ async def _dispatch_frame(conn: Connection, frame: dict) -> None:
 
 
 # 后台帧任务：连接断了也照常跑到自己的超时，不留下没人回收的任务。
-_FRAME_TASKS: set[asyncio.Task] = set()
+# 一次性后台任务（不含帧语义）也从这里走，统一留强引用。
+_BG_TASKS: set[asyncio.Task] = set()
 
 
-def _spawn_frame_task(conn: Connection, frame: dict) -> None:
-    task = asyncio.create_task(_dispatch_frame(conn, frame))
-    _FRAME_TASKS.add(task)
+def _spawn_background(coro) -> None:
+    """登记一个后台任务：没人持有的任务在 3.12 里可能跑完前就被 GC 回收。"""
+    task = asyncio.create_task(coro)
+    _BG_TASKS.add(task)
 
     def _done(done: asyncio.Task) -> None:
-        _FRAME_TASKS.discard(done)
+        _BG_TASKS.discard(done)
         if not done.cancelled():
             done.exception()
 
     task.add_done_callback(_done)
+
+
+def _spawn_frame_task(conn: Connection, frame: dict) -> None:
+    _spawn_background(_dispatch_frame(conn, frame))
 
 
 async def handle_connection(websocket: WebSocket) -> None:

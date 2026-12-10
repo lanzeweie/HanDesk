@@ -37,6 +37,8 @@ TEST_IDLE_SECONDS = 15   # 连续这么久没有任何输出 → 判定它在等
 TEST_MAX_SECONDS = 300   # 总时长上限，和手机端「等待完成」的 300 秒对齐
 # run_id → 进程：页面上点「停止」时要连整棵进程树一起收掉。
 _TEST_RUNS: dict[str, object] = {}
+# 收进程树是 fire-and-forget，但任务得留强引用：没人持有的任务在 3.12 里可能被 GC 提前回收。
+_TEST_TASKS: set[asyncio.Task] = set()
 
 
 def running_test_pids() -> list[int]:
@@ -46,6 +48,19 @@ def running_test_pids() -> list[int]:
         for proc in list(_TEST_RUNS.values())
         if getattr(proc, "returncode", None) is None and getattr(proc, "pid", None)
     ]
+
+
+def _spawn_kill(pid: int) -> None:
+    """后台收一棵进程树，并把任务登记住直到它跑完。"""
+    task = asyncio.get_running_loop().create_task(process.kill_tree(pid))
+    _TEST_TASKS.add(task)
+
+    def _done(done: asyncio.Task) -> None:
+        _TEST_TASKS.discard(done)
+        if not done.cancelled():
+            done.exception()
+
+    task.add_done_callback(_done)
 
 
 # 本机校验（回环 + Host 头）放在 netguard 里，指令社区导入用的是同一套边界。
@@ -381,7 +396,7 @@ async def _stream_test(command: str, shell: str):
         await asyncio.gather(*pumps, return_exceptions=True)
         # 前端断开（关页面 / 点停止）会把生成器直接掐掉，进程不能留在后台。
         if proc.returncode is None:
-            asyncio.get_running_loop().create_task(process.kill_tree(proc.pid))
+            _spawn_kill(proc.pid)
 
     payload = {
         "done": True,
