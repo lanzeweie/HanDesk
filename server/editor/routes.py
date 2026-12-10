@@ -88,6 +88,7 @@ async def editor_asset(name: str, request: Request) -> FileResponse:
         ".svg": "image/svg+xml",
         ".png": "image/png",
         ".ico": "image/x-icon",
+        ".txt": "text/plain; charset=utf-8",
     }.get(path.suffix, "application/octet-stream")
     return FileResponse(path, media_type=media, headers={"Cache-Control": "no-cache"})
 

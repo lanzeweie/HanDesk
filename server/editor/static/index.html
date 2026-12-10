@@ -73,6 +73,10 @@
                     <div class="group-head">
                         <h2 class="group-title" data-help="手机上这张卡片长什么样：标题、说明、图标、颜色。" data-i18n-help data-i18n>卡片</h2>
                         <div class="group-actions">
+                            <button class="link-action" id="btn-ai-prompt" type="button"
+                                    data-help="复制一段写给 AI 的提示词，说清你要什么，它会生成能直接导入的卡片。" data-i18n-help>
+                                <span class="btn-icon" id="btn-ai-prompt-icon"></span><span data-i18n>让 AI 生成卡片提示词</span>
+                            </button>
                             <button class="link-action" id="btn-export" type="button"
                                     data-help="把这张卡片复制成一段 JSON，贴到命令社区里别人就能用。" data-i18n-help>
                                 <span class="btn-icon" id="btn-export-icon"></span><span data-i18n>导出</span>
@@ -280,6 +284,22 @@
         <div class="import-error hidden" id="import-error"></div>
         <div class="modal-foot">
             <button class="btn btn-primary" id="btn-import-do" type="button" data-i18n>导入</button>
+        </div>
+    </div>
+</div>
+
+<div class="modal hidden" id="ai-prompt-modal">
+    <div class="modal-card modal-card-wide">
+        <div class="modal-head">
+            <h2 class="modal-title" data-i18n>让 AI 生成卡片提示词</h2>
+            <button class="modal-close" id="btn-close-ai-prompt" type="button" aria-label="关闭" data-i18n-aria></button>
+        </div>
+        <p class="modal-sub" data-i18n>把这段交给 AI，说清你要什么，它写出的 JSON 直接从「导入」粘进来就能用。</p>
+        <pre class="prompt-text" id="ai-prompt-text"></pre>
+        <div class="modal-foot">
+            <button class="btn btn-primary" id="btn-copy-ai-prompt" type="button">
+                <span class="btn-icon" id="btn-copy-ai-prompt-icon"></span><span data-i18n>复制提示词</span>
+            </button>
         </div>
     </div>
 </div>

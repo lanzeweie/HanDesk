@@ -38,6 +38,16 @@
         '把这张卡片复制成一段 JSON，贴到命令社区里别人就能用。':
             'Copy this card as JSON so others can use it from the command hub.',
         '导出': 'Export',
+        '让 AI 生成卡片提示词': 'Generate a card prompt with AI',
+        '复制一段写给 AI 的提示词，说清你要什么，它会生成能直接导入的卡片。':
+            'Copy a prompt for an AI: describe what you want and it writes a card you can import directly.',
+        '把这段交给 AI，说清你要什么，它写出的 JSON 直接从「导入」粘进来就能用。':
+            'Hand this to an AI, describe what you want, then paste its JSON into “Import”.',
+        '复制提示词': 'Copy prompt',
+        '已复制提示词，粘给 AI 就行': 'Prompt copied — paste it into your AI',
+        '提示词还没读出来': 'The prompt has not loaded yet',
+        '读不到提示词，重开一次编辑器再试':
+            'Could not load the prompt — reopen the editor and try again.',
         '删除': 'Delete',
         '标题': 'Title',
         '卡片上最显眼的一行字，四个到八个字最好认。建议半宽 15 个字、整行 30 个字，写长了卡上直接省略。':

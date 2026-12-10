@@ -56,7 +56,7 @@ DEVICES_PATH = os.path.join(DATA_DIR, "devices.json")
 ORDERLIST_PATH = os.path.join(DATA_DIR, "orderlist.json")
 COMMUNITY_PATH = os.path.join(DATA_DIR, "community.json")
 
-SERVER_VERSION = "3.0.2"
+SERVER_VERSION = "3.0.3"
 DEFAULT_PORT = 5202
 
 # 指令社区是公开的静态站点：自己配好的卡片导出成一段 JSON 贴上去，

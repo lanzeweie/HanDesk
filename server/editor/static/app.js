@@ -1462,6 +1462,64 @@
         });
     }
 
+    // ------------------------------------------------------------ AI 提示词
+    //
+    // 提示词是纯文本资产（static/ai-card-prompt.txt），改内容不用动 JS；
+    // 点开才取，不占首屏。
+
+    const AI_PROMPT_URL = '/editor/assets/ai-card-prompt.txt';
+
+    async function loadAiPrompt() {
+        const box = $('ai-prompt-text');
+        if (box.dataset.loaded === '1') return;
+        box.textContent = T('正在读取…');
+        try {
+            const response = await fetch(AI_PROMPT_URL, { cache: 'no-store' });
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            box.textContent = await response.text();
+            box.dataset.loaded = '1';
+        } catch (error) {
+            box.textContent = T('读不到提示词，重开一次编辑器再试');
+        }
+    }
+
+    function openAiPrompt() {
+        $('ai-prompt-modal').classList.remove('hidden');
+        loadAiPrompt();
+    }
+
+    function closeAiPrompt() {
+        $('ai-prompt-modal').classList.add('hidden');
+    }
+
+    async function copyAiPrompt() {
+        const text = $('ai-prompt-text').textContent || '';
+        if (!text.trim()) {
+            toast(T('提示词还没读出来'));
+            return;
+        }
+        try {
+            await copyText(text);
+            toast(T('已复制提示词，粘给 AI 就行'));
+        } catch (error) {
+            toast(T('复制失败，浏览器不让写剪贴板'));
+        }
+    }
+
+    function bindAiPrompt() {
+        $('btn-ai-prompt').addEventListener('click', openAiPrompt);
+        $('btn-copy-ai-prompt').addEventListener('click', copyAiPrompt);
+        $('btn-close-ai-prompt').addEventListener('click', closeAiPrompt);
+        $('ai-prompt-modal').addEventListener('click', (event) => {
+            if (event.target === $('ai-prompt-modal')) closeAiPrompt();
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && !$('ai-prompt-modal').classList.contains('hidden')) {
+                closeAiPrompt();
+            }
+        });
+    }
+
     // ------------------------------------------------------------ 图标选择
 
     function renderIconGroups(keyword) {
@@ -1617,10 +1675,16 @@
     }
 
     // ------------------------------------------------------------ 悬浮说明
+    //
+    // 指针一离开有说明的地方、或者移到没有说明的地方，都必须把上一条收掉。
+    // 只靠 mouseout 不够：列表和表单会整块重渲染，鼠标下的元素被替换掉时
+    // 浏览器不一定派发 mouseout，旧提示就会挂在屏幕上跟着鼠标走，
+    // 看起来像「随便指哪个字都在弹说明」。
 
     function initTips() {
         const tip = $('tip');
         let timer = null;
+        let shownNode = null;
 
         function place(node) {
             const anchor = node.getBoundingClientRect();
@@ -1636,22 +1700,36 @@
         function hide() {
             clearTimeout(timer);
             timer = null;
+            shownNode = null;
             tip.classList.remove('show');
+            tip.textContent = '';
         }
 
         document.addEventListener('mouseover', (event) => {
             const node = event.target.closest('[data-help]');
-            if (!node) return;
+            const text = node ? String(node.dataset.help || '').trim() : '';
+            if (!text) {
+                if (shownNode !== null || timer !== null) hide();
+                return;
+            }
+            // 同一块说明内部移动（图标 ↔ 文字）不重置，否则框会闪一下再出来
+            if (node === shownNode) return;
             clearTimeout(timer);
             timer = setTimeout(() => {
-                tip.textContent = node.dataset.help;
+                timer = null;
+                shownNode = node;
+                tip.textContent = text;
                 tip.classList.add('show');
                 place(node);
             }, 260);
         });
 
         document.addEventListener('mouseout', (event) => {
-            if (event.target.closest('[data-help]')) hide();
+            const node = event.target.closest('[data-help]');
+            if (!node) return;
+            const next = event.relatedTarget;
+            if (next && next.nodeType === 1 && node.contains(next)) return;
+            if (shownNode === node || timer !== null) hide();
         });
 
         window.addEventListener('scroll', hide, true);
@@ -1899,6 +1977,9 @@
         $('btn-close-import').innerHTML = icon('x');
         $('btn-devices-icon').innerHTML = icon('shield-check');
         $('btn-close-devices').innerHTML = icon('x');
+        $('btn-ai-prompt-icon').innerHTML = icon('sparkles');
+        $('btn-copy-ai-prompt-icon').innerHTML = icon('clipboard');
+        $('btn-close-ai-prompt').innerHTML = icon('x');
     }
 
     // ------------------------------------------------------------ 已配对设备
@@ -2088,6 +2169,7 @@
         bindNameEdit();
         bindDevices();
         bindCommunity();
+        bindAiPrompt();
         bindForm();
         markDirty(false);
 

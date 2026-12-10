@@ -566,6 +566,7 @@ body.dragging {
     border-radius: 10px;
     font-size: 13.5px;
     font-weight: 620;
+    white-space: nowrap;
     color: var(--blue);
     transition: background 0.14s ease;
 }
@@ -587,8 +588,11 @@ body.dragging {
 .group-actions {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    flex: 0 1 auto;
+    min-width: 0;
     gap: 4px;
-    flex: none;
 }
 
 .panel-actions {
@@ -1895,6 +1899,31 @@ body.dragging {
     outline: none;
     border-color: rgba(13, 132, 255, 0.45);
     background: #fff;
+}
+
+/* ------------------------------------------------------- 生成卡片提示词弹层 */
+
+.modal-card-wide {
+    max-width: 760px;
+}
+
+.prompt-text {
+    flex: 1;
+    min-height: 200px;
+    max-height: 46vh;
+    margin: 0;
+    padding: 14px 16px;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: #f7f8fb;
+    color: var(--text);
+    font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+    font-size: 12.5px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow-y: auto;
+    user-select: text;
 }
 
 .import-error {
