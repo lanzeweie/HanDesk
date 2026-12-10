@@ -1676,6 +1676,8 @@ body.dragging {
     font-size: 10px;
     font-weight: 600;
     color: var(--sub);
+    /* 开关卡只有这一个状态块，靠右放 */
+    margin-left: auto;
 }
 
 .card-state.is-on {
