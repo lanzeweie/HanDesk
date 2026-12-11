@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import datetime
 import json
@@ -65,6 +66,11 @@ DEFAULT_COMMUNITY_URL = "https://zephyr8568.github.io/handeck-commands-hub/"
 
 _AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _AUTOSTART_NAME = "HanDeck"
+
+# MSIX 版的 TaskId，与 打包资源/MSIX/AppxManifest.xml 的 StartupTask 一致。
+_STARTUP_TASK_ID = "HanDeckStartup"
+# StartupTaskState 里只有 ENABLED(2) 与 ENABLED_BY_POLICY(4) 算真的开着。
+_STARTUP_ENABLED_STATES = (2, 4)
 
 # 服务端专属字段：下发给客户端前必须剔除，保证底层执行源不外泄。
 PRIVATE_FIELDS = ("_exec", "_exec_on", "_exec_off", "_handler")
@@ -561,7 +567,47 @@ def _launch_command() -> str:
     return f'"{sys.executable}" "{entry}"'
 
 
+def in_package() -> bool:
+    """当前进程是否跑在 MSIX 包身份里（商店版 / 侧载版）。"""
+    import msix_store
+
+    return msix_store.has_package_identity()
+
+
+async def _await_operation(operation):
+    return await operation
+
+
+def _wait_operation(operation):
+    """同步等一个 WinRT 异步操作的结果。
+
+    调用方都在 GUI 线程（托盘菜单、气泡回调），那里没有现成事件循环，
+    而这些操作都是本机注册表级别的小调用，直接就地等完最省事。
+    """
+    return asyncio.run(_await_operation(operation))
+
+
+def _package_startup_task():
+    """当前包的 StartupTask 对象，读状态和改状态都从它入手。"""
+    from winsdk.windows.applicationmodel import StartupTask
+
+    return _wait_operation(StartupTask.get_async(_STARTUP_TASK_ID))
+
+
 def is_autostart_enabled() -> bool:
+    """开机自启现在是否真的生效。
+
+    MSIX 包内写 `HKCU\\...\\Run` 会被注册表虚拟化吞进应用私有容器：SetValueEx
+    照样返回成功，但开机时系统读不到那份副本，所以包身份下只认清单声明的
+    StartupTask，其余形态（源码 / 绿色包 / 安装包）才读 Run 键。
+    """
+    if in_package():
+        try:
+            return int(_package_startup_task().state) in _STARTUP_ENABLED_STATES
+        except Exception as exc:
+            logger.warning("读取开机自启动状态失败: %s", exc)
+            return False
+
     try:
         import winreg
 
@@ -576,6 +622,24 @@ def is_autostart_enabled() -> bool:
 
 
 def set_autostart(enable: bool) -> bool:
+    """开关开机自启。返回 False 表示系统没有真正接受这次改动。"""
+    if in_package():
+        try:
+            task = _package_startup_task()
+            if not enable:
+                task.disable()
+                # 重取一次而不是复用同一个实例：状态要的是系统里的现值。
+                return int(_package_startup_task().state) not in _STARTUP_ENABLED_STATES
+            if int(task.state) in _STARTUP_ENABLED_STATES:
+                return True
+            # 用户在「设置 → 应用 → 启动」里手动关掉过时，这里会原样返回
+            # DISABLED_BY_USER，应用自己改不回去，如实把失败报上去。
+            state = _wait_operation(task.request_enable_async())
+            return int(state) in _STARTUP_ENABLED_STATES
+        except Exception as exc:
+            logger.error("切换 MSIX 开机自启动失败: %s", exc)
+            return False
+
     try:
         import winreg
 

@@ -69,6 +69,8 @@ _EN: dict[str, str] = {
     "打不开浏览器，地址：{url}": "Could not open a browser: {url}",
     "已开启开机自启动": "Start with Windows enabled",
     "已关闭开机自启动": "Start with Windows disabled",
+    "Windows 没有接受这次改动，请到「设置 → 应用 → 启动」里手动设置。":
+        "Windows did not accept the change. Set it manually in Settings > Apps > Startup.",
     "写入注册表失败，可能被安全软件拦截。":
         "Could not write the registry entry — a security tool may be blocking it.",
     "数据目录：{path}": "Data folder: {path}",

@@ -648,6 +648,11 @@ class HanDeckTray(wx.adv.TaskBarIcon):
                 "HanDeck",
                 i18n.t("已开启开机自启动") if enable else i18n.t("已关闭开机自启动"),
             )
+        elif store.in_package():
+            # 商店版的自启开关在系统设置里，应用改不动时只能把人指到那儿。
+            dialogs.show_error(
+                i18n.t("Windows 没有接受这次改动，请到「设置 → 应用 → 启动」里手动设置。")
+            )
         else:
             dialogs.show_error(i18n.t("写入注册表失败，可能被安全软件拦截。"))
         self._on_tick(None)  # type: ignore[arg-type]
