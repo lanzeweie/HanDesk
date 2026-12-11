@@ -48,8 +48,17 @@ _EN: dict[str, str] = {
     "退出 HanDeck": "Quit HanDeck",
     "有新版本可用，点开查看更新说明。": "A new version is available — open it for details.",
     "当前已是最新版本 {version}。": "You are on the latest version, {version}.",
+    "当前已是商店最新版本 {version}。": "You are on the latest Microsoft Store version, {version}.",
     "检查更新失败，请检查网络后再试。": "Update check failed. Check your network and try again.",
+    "无法自动获取微软商店更新状态，是否直接打开微软商店查看？":
+        "Could not check Microsoft Store for updates. Open Microsoft Store to check manually?",
+    "打开微软商店": "Open Microsoft Store",
     "HanDeck 更新 {version}": "HanDeck update {version}",
+    "HanDeck 有新版本可用": "HanDeck update available",
+    "HanDeck 有重要更新可用": "Important HanDeck update available",
+    "微软商店已上架新版本，点击前往更新。": "A new version is available on Microsoft Store. Click to update.",
+    "检测到新版本发布，请打开微软商店确认更新。":
+        "A new release is out. Open Microsoft Store to check for the update.",
     "无法生成配对信息，请查看日志。": "Could not create pairing info. Check the log.",
     "HanDeck 配对成功": "HanDeck paired",
     "已与「{name}」完成配对": "Paired with “{name}”",
@@ -93,6 +102,15 @@ _EN: dict[str, str] = {
     "当前 {version}": "Current {version}",
     "这个版本没有写更新说明。": "No release notes for this version.",
     "前往 GitHub 下载": "Download from GitHub",
+    "微软商店有新版本可用": "Update available on Microsoft Store",
+    "微软商店有重要更新可用": "Important update available on Microsoft Store",
+    "打开微软商店更新": "Update in Microsoft Store",
+    "微软商店已发布新版本。在商店点击更新后，HanDeck 会自动关闭以完成升级。":
+        "A new version is available on Microsoft Store. HanDeck will close automatically while the Store applies the update.",
+    "微软商店已发布重要更新，建议尽快安装。在商店点击更新后，HanDeck 会自动关闭以完成升级。":
+        "An important update is available on Microsoft Store. HanDeck will close automatically while the Store applies the update.",
+    "检测到 HanDeck 已发布新版本。本机当前无法自动查询商店状态，请打开微软商店确认是否已上架。":
+        "A new HanDeck release was detected, but this PC could not query Microsoft Store automatically. Open Microsoft Store to check if it is live.",
     # ---------------- 编辑器接口错误 ----------------
     "编辑器只允许在本机打开": "The editor only opens on this computer",
     "缺少编辑器请求头": "Missing editor request header",

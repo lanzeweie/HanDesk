@@ -105,14 +105,9 @@ def _has_package_identity() -> bool:
     系统侧行为，应用拦不住）。这种重复启动必须静默退出，否则用户点一下通知
     就等于又启动了一次程序。
     """
-    try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        length = ctypes.c_uint32(0)
-        # 传空缓冲区：有包身份返回 ERROR_INSUFFICIENT_BUFFER(122)，
-        # 没有则返回 APPMODEL_ERROR_NO_PACKAGE(15700)。
-        return kernel32.GetCurrentPackageFullName(ctypes.byref(length), None) != 15700
-    except (AttributeError, OSError):
-        return False
+    import msix_store
+
+    return msix_store.has_package_identity()
 
 
 # --------------------------------------------------------------------------- #

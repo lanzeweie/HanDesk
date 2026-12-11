@@ -372,10 +372,12 @@ class MessageDialog(wx.Dialog):
         title: str = "HanDeck",
         kind: str = KIND_INFO,
         ok_label: str | None = None,
+        cancel_label: str | None = None,
     ) -> None:
         # 默认按钮文字必须在这里取，不能写成默认参数：默认参数在导入时求值，
         # 之后切语言就不生效了。
         ok_label = ok_label or i18n.t("知道了")
+        self._has_cancel = cancel_label is not None
         super().__init__(parent, title=title, style=wx.DEFAULT_DIALOG_STYLE)
         theme.style_window(self)
         theme.apply_caption_colours(self, background=theme.BG)
@@ -393,6 +395,10 @@ class MessageDialog(wx.Dialog):
 
         actions = wx.BoxSizer(wx.HORIZONTAL)
         actions.AddStretchSpacer(1)
+        if cancel_label is not None:
+            cancel_btn = AccentButton(self, cancel_label, variant="ghost")
+            cancel_btn.Bind(wx.EVT_BUTTON, self._on_cancel)
+            actions.Add(cancel_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, theme.dp(self, 8))
         actions.Add(button, 0, wx.ALIGN_CENTER_VERTICAL)
 
         body = wx.BoxSizer(wx.VERTICAL)
@@ -414,18 +420,25 @@ class MessageDialog(wx.Dialog):
         self.CentreOnScreen()
 
         self.Bind(wx.EVT_CHAR_HOOK, self._on_char)
-        self.Bind(wx.EVT_CLOSE, self._on_confirm)
+        self.Bind(wx.EVT_CLOSE, self._on_cancel if self._has_cancel else self._on_confirm)
 
     # ------------------------------------------------------------------ #
 
     def _on_char(self, event: wx.KeyEvent) -> None:
-        if event.GetKeyCode() in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER, wx.WXK_ESCAPE):
+        key = event.GetKeyCode()
+        if key in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER):
             self.EndModal(wx.ID_OK)
+            return
+        if key == wx.WXK_ESCAPE:
+            self.EndModal(wx.ID_CANCEL if self._has_cancel else wx.ID_OK)
             return
         event.Skip()
 
     def _on_confirm(self, _event: wx.Event) -> None:
         self.EndModal(wx.ID_OK)
+
+    def _on_cancel(self, _event: wx.Event) -> None:
+        self.EndModal(wx.ID_CANCEL)
 
 
 # --------------------------------------------------------------------------- #
@@ -437,7 +450,11 @@ def _parent_window(parent: wx.Window | None) -> wx.Window | None:
     if parent is not None:
         return parent
     app = wx.GetApp()
-    return app.GetTopWindow() if app is not None else None
+    if app is None:
+        return None
+    top = app.GetTopWindow()
+    # 跳过不显示的隐藏宿主窗，避免模态对话框挂到隐藏父窗下丢失激活态。
+    return top if (top is not None and top.IsShown()) else None
 
 
 def _present(
@@ -495,3 +512,27 @@ def show_error(
     return _present(
         message, title=title, kind=KIND_ERROR, ok_label=ok_label, parent=parent
     )
+
+
+def ask_confirm(
+    message: str,
+    *,
+    title: str = "HanDeck",
+    kind: str = KIND_WARNING,
+    ok_label: str | None = None,
+    cancel_label: str | None = None,
+    parent: wx.Window | None = None,
+) -> bool:
+    """带确认/取消双按钮的轻量提示框，用户点确认返回 True。"""
+    dialog = MessageDialog(
+        _parent_window(parent),
+        message,
+        title=title,
+        kind=kind,
+        ok_label=ok_label or i18n.t("知道了"),
+        cancel_label=cancel_label or i18n.t("取消"),
+    )
+    try:
+        return dialog.ShowModal() == wx.ID_OK
+    finally:
+        dialog.Destroy()

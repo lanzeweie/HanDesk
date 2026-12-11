@@ -130,8 +130,10 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         self._pair_window: wx.Frame | None = None
         self._update_window: wx.Frame | None = None
         self._about_dialog: wx.Dialog | None = None
-        # 后台线程写、GUI 线程读：只做整体替换，不原地改字段。
-        self._latest_release: dict | None = None
+        # 仅商店渠道按需创建的隐藏宿主窗口：为 WinRT StoreContext 提供合法本进程 HWND。
+        self._hidden_owner: wx.Frame | None = None
+        # 仅在确认「有可用更新」时缓存，无更新或失败不锁死缓存以便手动重查。
+        self._pending_update: version_check.UpdateCheckResult | None = None
         self._checking_update = False
         self._update_lock = threading.Lock()
         self._update_stop = threading.Event()
@@ -297,11 +299,20 @@ class HanDeckTray(wx.adv.TaskBarIcon):
     # 版本更新
     # ------------------------------------------------------------------ #
 
-    def _update_available(self) -> bool:
-        latest = self._latest_release
-        if not latest:
-            return False
-        return version_check.is_newer(str(latest.get("version") or ""), store.SERVER_VERSION)
+    def _owner_hwnd(self) -> int:
+        """为商店渠道按需创建隐藏顶层窗口并返回本进程 HWND（必须在 GUI 线程调用）。"""
+        import msix_store
+
+        if msix_store.detect_channel() != msix_store.CHANNEL_STORE:
+            return 0
+        if self._hidden_owner is None:
+            self._hidden_owner = wx.Frame(
+                None, title="HanDeck", style=wx.FRAME_NO_TASKBAR
+            )
+        try:
+            return int(self._hidden_owner.GetHandle())
+        except Exception:
+            return 0
 
     def _version_label(self) -> str:
         return i18n.t("当前版本 {version}", version=f"v{store.SERVER_VERSION}")
@@ -310,73 +321,135 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         """启动后查一次；有新版本就发系统通知，点通知才开更新窗口。"""
         if self._update_stop.wait(_UPDATE_FIRST_DELAY):
             return
-        # 这 5 秒里用户可能已经点过版本号，别再查第二遍。
-        if self._latest_release is not None:
+        # 这 5 秒里用户可能已经点过版本号并拿到更新，别再查第二遍。
+        if self._pending_update is not None:
             return
         self._check_update(notify=True)
 
     def _on_version_click(self, _event=None) -> None:
-        """版本号入口：优先用启动那次的结果，只有没查到时才现查一次。"""
-        if self._latest_release is not None:
-            if self._update_available():
-                self._on_open_update()
-            else:
-                dialogs.show_info(
-                    i18n.t("当前已是最新版本 {version}。", version=f"v{store.SERVER_VERSION}")
-                )
+        """版本号入口：已知有更新直接开窗，其余情况实时重查一次。"""
+        if self._pending_update is not None and self._pending_update.has_update:
+            self._on_open_update()
             return
         self._check_update(notify=False)
 
     def _check_update(self, *, notify: bool) -> None:
-        """查一次 GitHub release。网络要几秒，丢后台线程，结果回 GUI 线程。"""
+        """按分发渠道查一次更新。网络/商店 RPC 丢后台线程，结果回 GUI 线程。"""
         with self._update_lock:
             if self._checking_update:
                 return
             self._checking_update = True
-        threading.Thread(
-            target=self._check_update_worker,
-            args=(notify,),
-            name="handeck-update-check",
-            daemon=True,
-        ).start()
+        # `_startup_update_check` 从后台线程进来，创建隐藏 wx.Frame 必须在 GUI 线程。
+        if wx.IsMainThread():
+            self._spawn_update_worker(notify, self._owner_hwnd())
+        else:
+            wx.CallAfter(self._start_update_on_gui, notify)
 
-    def _check_update_worker(self, notify: bool) -> None:
-        latest = version_check.fetch_latest()
+    def _start_update_on_gui(self, notify: bool) -> None:
         if self._update_stop.is_set():
             with self._update_lock:
                 self._checking_update = False
             return
-        wx.CallAfter(self._on_update_result, latest, notify)
+        self._spawn_update_worker(notify, self._owner_hwnd())
 
-    def _on_update_result(self, latest: dict | None, notify: bool) -> None:
+    def _spawn_update_worker(self, notify: bool, hwnd: int) -> None:
+        threading.Thread(
+            target=self._check_update_worker,
+            args=(notify, hwnd),
+            name="handeck-update-check",
+            daemon=True,
+        ).start()
+
+    def _check_update_worker(self, notify: bool, hwnd: int) -> None:
+        result = version_check.check_update(
+            store.SERVER_VERSION,
+            allow_fallback_probe=notify,
+            ui_call=wx.CallAfter,
+            hwnd=hwnd,
+        )
+        if self._update_stop.is_set():
+            with self._update_lock:
+                self._checking_update = False
+            return
+        wx.CallAfter(self._on_update_result, result, notify)
+
+    def _on_update_result(
+        self, result: version_check.UpdateCheckResult, notify: bool
+    ) -> None:
         with self._update_lock:
             self._checking_update = False
         if self._update_stop.is_set():
             return
-        if latest is None:
-            logger.info("检查更新失败，按无更新处理")
+        if result.status == version_check.STATUS_ERROR:
+            logger.info("检查更新失败（%s），按无更新处理", result.channel)
             if not notify:
-                dialogs.show_warning(i18n.t("检查更新失败，请检查网络后再试。"))
+                if result.is_store:
+                    if dialogs.ask_confirm(
+                        i18n.t("无法自动获取微软商店更新状态，是否直接打开微软商店查看？"),
+                        ok_label=i18n.t("打开微软商店"),
+                    ):
+                        version_check.open_store_page()
+                else:
+                    dialogs.show_warning(i18n.t("检查更新失败，请检查网络后再试。"))
             return
-        self._latest_release = latest
-        if not self._update_available():
+
+        if not result.has_update:
+            self._pending_update = None
             if not notify:
-                dialogs.show_info(
-                    i18n.t("当前已是最新版本 {version}。", version=f"v{store.SERVER_VERSION}")
-                )
+                if result.is_store:
+                    dialogs.show_info(
+                        i18n.t(
+                            "当前已是商店最新版本 {version}。",
+                            version=f"v{store.SERVER_VERSION}",
+                        )
+                    )
+                else:
+                    dialogs.show_info(
+                        i18n.t(
+                            "当前已是最新版本 {version}。",
+                            version=f"v{store.SERVER_VERSION}",
+                        )
+                    )
             return
-        logger.info("发现有新版本 v%s（当前 v%s）", latest.get("version"), store.SERVER_VERSION)
+
+        self._pending_update = result
+        if result.is_store:
+            logger.info(
+                "微软商店发现有可用更新（当前 v%s，mandatory=%s，fallback=%s）",
+                store.SERVER_VERSION,
+                result.mandatory,
+                result.fallback_probe,
+            )
+        else:
+            logger.info(
+                "发现有新版本 v%s（当前 v%s）", result.version, store.SERVER_VERSION
+            )
+
         if notify:
-            self._notify_update(latest)
+            self._notify_update(result)
         else:
             self._on_open_update()
 
-    def _notify_update(self, latest: dict) -> None:
-        """Windows 原生通知：标题带版本号，正文是更新内容，点一下开更新窗口。"""
-        version = str(latest.get("version") or "")
+    def _notify_update(self, result: version_check.UpdateCheckResult) -> None:
+        """Windows 原生通知：点一下开更新窗口。"""
+        if result.is_store:
+            title = (
+                i18n.t("HanDeck 有重要更新可用")
+                if result.mandatory
+                else i18n.t("HanDeck 有新版本可用")
+            )
+            body = (
+                i18n.t("检测到新版本发布，请打开微软商店确认更新。")
+                if result.fallback_probe
+                else i18n.t("微软商店已上架新版本，点击前往更新。")
+            )
+            self._balloon(title, body, msec=_UPDATE_BALLOON_MSEC, action="update")
+            return
+
+        version = str(result.version or "")
         self._balloon(
             i18n.t("HanDeck 更新 {version}", version=f"v{version}"),
-            _release_summary(latest.get("notes")),
+            _release_summary(result.notes),
             msec=_UPDATE_BALLOON_MSEC,
             action="update",
         )
@@ -388,9 +461,9 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             self._on_open_update()
 
     def _on_open_update(self, _event=None) -> None:
-        """有更新：用 wx 窗口展示更新说明，两个链接交给浏览器打开。"""
-        latest = self._latest_release
-        if not latest or not self._update_available():
+        """有更新：用 wx 窗口展示更新说明并跳转下载页或微软商店。"""
+        pending = self._pending_update
+        if not pending or not pending.has_update:
             return
         if self._update_window is not None:
             try:
@@ -403,7 +476,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         from gui.update_window import UpdateWindow
 
         self._update_window = UpdateWindow(
-            wx.GetApp().GetTopWindow(), store.SERVER_VERSION, latest
+            self._visible_top_window(), store.SERVER_VERSION, pending
         )
         self._update_window.Bind(wx.EVT_CLOSE, self._on_update_window_closed)
         self._update_window.Show()
@@ -427,6 +500,12 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             mac=store.get_mac_address(),
         )
 
+    def _visible_top_window(self) -> wx.Window | None:
+        top = wx.GetApp().GetTopWindow()
+        if top is None or top is self._hidden_owner or not top.IsShown():
+            return None
+        return top
+
     def _on_pair(self, _event=None) -> None:
         from gui.qr_window import PairingWindow
 
@@ -443,9 +522,15 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             except Exception:
                 pass
             self._pair_window = None
+        if self._hidden_owner is not None:
+            try:
+                self._hidden_owner.Destroy()
+            except Exception:
+                pass
+            self._hidden_owner = None
 
         self._pair_window = PairingWindow(
-            wx.GetApp().GetTopWindow(), session, start_session=self._start_pair_session
+            self._visible_top_window(), session, start_session=self._start_pair_session
         )
         self._pair_window.Bind(wx.EVT_CLOSE, self._on_pair_window_closed)
         self._pair_window.Show()
@@ -466,6 +551,12 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             except Exception:
                 pass
             self._pair_window = None
+        if self._hidden_owner is not None:
+            try:
+                self._hidden_owner.Destroy()
+            except Exception:
+                pass
+            self._hidden_owner = None
         self._balloon(
             i18n.t("HanDeck 配对成功"),
             i18n.t("已与「{name}」完成配对", name=device_name),
@@ -581,7 +672,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
                 self._about_dialog = None
 
         dialog = AboutDialog(
-            wx.GetApp().GetTopWindow(),
+            self._visible_top_window(),
             store.SERVER_VERSION,
             store_url=version_check.STORE_URL,
         )
@@ -616,6 +707,12 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             except Exception:
                 pass
             self._pair_window = None
+        if self._hidden_owner is not None:
+            try:
+                self._hidden_owner.Destroy()
+            except Exception:
+                pass
+            self._hidden_owner = None
         try:
             pairing.invalidate()
         except Exception:

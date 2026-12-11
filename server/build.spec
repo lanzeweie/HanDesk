@@ -73,10 +73,18 @@ hidden = [
     "websockets.legacy",
     "websockets.legacy.server",
     "wx.adv",
-    # ↓ Windows 专属：comtypes / pythoncom 是 pycaw 的 COM 绑定。
-    #   跨平台构建时把这两行删掉，否则 PyInstaller 找不到模块会直接报错。
+    # ↓ Windows 专属：comtypes / pythoncom 是 pycaw 的 COM 绑定，winsdk 用于媒体与商店更新检测。
+    #   跨平台构建时把这组删掉，否则 PyInstaller 找不到模块会直接报错。
     "comtypes.gen",
     "pythoncom",
+    "winsdk._winrt",
+    "winsdk.system",
+    "winsdk.windows.applicationmodel",
+    "winsdk.windows.services.store",
+    "winsdk.windows.foundation",
+    "winsdk.windows.foundation.collections",
+    "winsdk.windows.system",
+    "winsdk.windows.web.http",
 ]
 
 excludes = ["tkinter", "matplotlib", "pandas", "scipy", "IPython", "pytest"]

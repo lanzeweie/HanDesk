@@ -1,10 +1,11 @@
-"""版本检查：读 GitHub 最新 release，判断本机是不是落后了。
+"""版本检查：按分发渠道分派更新检测（GitHub / 微软商店）。
 
-只回答两个问题——最新版本是多少、更新内容是什么。下载与安装交给浏览器：
-窗口里只跳转 GitHub 最新 release 页面和微软商店页面，不在程序里下载任何东西。
+- 绿色包 / 安装包 / 侧载测试包：读 GitHub 最新 release，比对版本号并展示更新说明。
+- 微软商店正式版：只走 WinRT StoreContext 检查商店可用更新，避免商店审核延迟期间
+  提前弹出无法更新的假提示；连续多次商店 API 异常时才有限度借道 GitHub 探测一次，
+  防止用户被永久锁死在旧版本上。
 
-网络不可达（国内直连 GitHub 很常见）一律当作「没有更新」：只写一条 INFO 日志，
-不重试、不弹窗、不阻塞托盘。
+程序自身不下载、不安装：更新窗口只负责跳转 GitHub 页面或拉起微软商店客户端。
 """
 
 from __future__ import annotations
@@ -13,8 +14,10 @@ import json
 import logging
 import re
 import urllib.request
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Callable
 
+import msix_store
 from config import store
 
 logger = logging.getLogger(__name__)
@@ -23,11 +26,41 @@ GITHUB_REPO = "lanzeweie/HanDesk"
 RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 DOWNLOAD_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 STORE_URL = "https://apps.microsoft.com/detail/9pc5zqbjrt5w?hl=zh-CN"
+STORE_PROTOCOL_URL = msix_store.STORE_PROTOCOL_URL
+
+STATUS_UP_TO_DATE = "up_to_date"
+STATUS_UPDATE_AVAILABLE = "update_available"
+STATUS_ERROR = "error"
+
+# 商店版启动检查连续失败达到阈值后，允许借道 GitHub 探测一次（同一版本最多提醒一次）。
+STORE_FALLBACK_FAIL_THRESHOLD = 5
 
 # 3 秒硬上限：GitHub 在国内经常连不上，宁可当作没有更新也不让托盘等。
 REQUEST_TIMEOUT = 3.0
 
 _VERSION_RE = re.compile(r"\d+(?:\.\d+)*")
+
+
+@dataclass(frozen=True)
+class UpdateCheckResult:
+    """一次按渠道分派后的统一检查结果。"""
+
+    channel: str
+    status: str
+    version: str | None = None
+    notes: str = ""
+    url: str = DOWNLOAD_URL
+    mandatory: bool = False
+    fallback_probe: bool = False
+    error: str = ""
+
+    @property
+    def is_store(self) -> bool:
+        return self.channel == msix_store.CHANNEL_STORE
+
+    @property
+    def has_update(self) -> bool:
+        return self.status == STATUS_UPDATE_AVAILABLE
 
 
 def parse_version(text: str) -> tuple[int, ...]:
@@ -86,3 +119,111 @@ def fetch_latest() -> dict[str, Any] | None:
         "notes": str(payload.get("body") or "").strip(),
         "url": str(payload.get("html_url") or DOWNLOAD_URL),
     }
+
+
+def _reset_store_fail_count() -> None:
+    identity = store.load_identity()
+    if int(identity.get("store_fail_count") or 0) != 0:
+        store.save_identity({"store_fail_count": 0})
+
+
+def _bump_store_fail_count() -> tuple[int, str]:
+    identity = store.load_identity()
+    count = int(identity.get("store_fail_count") or 0) + 1
+    notified_ver = str(identity.get("store_fallback_ver") or "")
+    store.save_identity({"store_fail_count": count})
+    return count, notified_ver
+
+
+def _check_store_channel(
+    current_version: str,
+    *,
+    allow_fallback_probe: bool,
+    ui_call: Callable[[Callable[[], None]], None] | None,
+    hwnd: int,
+) -> UpdateCheckResult:
+    outcome = msix_store.query_store_updates(ui_call=ui_call, hwnd=hwnd)
+    if outcome.ok:
+        _reset_store_fail_count()
+        if outcome.has_update:
+            return UpdateCheckResult(
+                channel=msix_store.CHANNEL_STORE,
+                status=STATUS_UPDATE_AVAILABLE,
+                url=STORE_PROTOCOL_URL,
+                mandatory=outcome.mandatory,
+            )
+        return UpdateCheckResult(
+            channel=msix_store.CHANNEL_STORE,
+            status=STATUS_UP_TO_DATE,
+            url=STORE_PROTOCOL_URL,
+        )
+
+    logger.warning("微软商店检查更新失败（%s）", outcome.error)
+
+    if allow_fallback_probe:
+        fail_count, notified_ver = _bump_store_fail_count()
+        if fail_count >= STORE_FALLBACK_FAIL_THRESHOLD:
+            latest = fetch_latest()
+            if latest:
+                remote_ver = str(latest.get("version") or "")
+                if is_newer(remote_ver, current_version) and remote_ver != notified_ver:
+                    store.save_identity({"store_fallback_ver": remote_ver})
+                    logger.info(
+                        "商店 API 连续失败 %d 次，借道 GitHub 探测到新版本 v%s，提醒一次去商店确认",
+                        fail_count,
+                        remote_ver,
+                    )
+                    return UpdateCheckResult(
+                        channel=msix_store.CHANNEL_STORE,
+                        status=STATUS_UPDATE_AVAILABLE,
+                        url=STORE_PROTOCOL_URL,
+                        fallback_probe=True,
+                    )
+
+    return UpdateCheckResult(
+        channel=msix_store.CHANNEL_STORE,
+        status=STATUS_ERROR,
+        url=STORE_PROTOCOL_URL,
+        error=outcome.error,
+    )
+
+
+def check_update(
+    current_version: str | None = None,
+    *,
+    allow_fallback_probe: bool = False,
+    ui_call: Callable[[Callable[[], None]], None] | None = None,
+    hwnd: int = 0,
+) -> UpdateCheckResult:
+    """按当前进程分发渠道执行一次更新检查。"""
+    current = current_version or store.SERVER_VERSION
+    channel = msix_store.detect_channel()
+    if channel == msix_store.CHANNEL_OFF:
+        return UpdateCheckResult(channel=msix_store.CHANNEL_OFF, status=STATUS_UP_TO_DATE)
+
+    if channel == msix_store.CHANNEL_STORE:
+        return _check_store_channel(
+            current,
+            allow_fallback_probe=allow_fallback_probe,
+            ui_call=ui_call,
+            hwnd=hwnd,
+        )
+
+    latest = fetch_latest()
+    if latest is None:
+        return UpdateCheckResult(channel=msix_store.CHANNEL_GITHUB, status=STATUS_ERROR)
+
+    remote_ver = str(latest.get("version") or "")
+    status = STATUS_UPDATE_AVAILABLE if is_newer(remote_ver, current) else STATUS_UP_TO_DATE
+    return UpdateCheckResult(
+        channel=msix_store.CHANNEL_GITHUB,
+        status=status,
+        version=remote_ver,
+        notes=str(latest.get("notes") or ""),
+        url=str(latest.get("url") or DOWNLOAD_URL),
+    )
+
+
+def open_store_page() -> bool:
+    """打开微软商店详情页（优先客户端协议，失败回退网页）。"""
+    return msix_store.open_store_page(STORE_URL)
