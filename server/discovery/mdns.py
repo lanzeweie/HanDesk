@@ -19,6 +19,25 @@ from config import store
 
 logger = logging.getLogger(__name__)
 
+
+class _StaleSocketNoise(logging.Filter):
+    """过滤换 IP 后旧 socket 写失败的噪音。
+
+    网络地址一变，zeroconf 内部线程还在往旧地址的 socket 上报文，必然报
+    WinError 59；这是地址切换的正常副产物，不是故障。它每次都刷一屏 traceback，
+    真正要看的错误会被埋掉，所以只丢这一条，别的 zeroconf 警告照常输出。
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        return not ("Error with socket" in message and "WinError 59" in message)
+
+
+logging.getLogger("zeroconf").addFilter(_StaleSocketNoise())
+
 SERVICE_TYPE = "_handeckd._tcp.local."
 WS_PATH = "/ws"
 
