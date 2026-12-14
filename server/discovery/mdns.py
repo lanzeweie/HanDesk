@@ -56,6 +56,8 @@ class MDNSService:
                 "name": server_name.encode("utf-8"),
                 "version": store.SERVER_VERSION,
                 "path": WS_PATH,
+                # 稳定标识：实例名每次启动都会换，手机只能靠这个认出「还是那台电脑」。
+                "id": store.get_server_id(),
             },
             server=f"{hostname}.local.",
         )

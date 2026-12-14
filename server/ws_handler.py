@@ -974,7 +974,12 @@ async def _handle_pair_hello(conn: Connection, frame: dict) -> bool:
     await conn.send(
         _frame(
             "PAIR_OK",
-            {"device_name": store.get_server_name(), "server_version": store.SERVER_VERSION},
+            {
+                "device_name": store.get_server_name(),
+                "server_version": store.SERVER_VERSION,
+                # 配对时就记下这台电脑的稳定标识，之后换 IP 才能认回来。
+                "server_id": store.get_server_id(),
+            },
         )
     )
     hook = _pairing_success_hook
@@ -1021,6 +1026,15 @@ async def _handle_auth_response(conn: Connection, frame: dict) -> bool:
     store.touch_device(device_id)
 
     logger.info("设备已就绪: %s", conn.device_name)
+    # 双向鉴权：客户端靠这条 HMAC 确认对面确实握着同一把 session_key，
+    # 换 IP 后自动改写地址才有依据（否则伪造 mDNS + 假 AUTH_OK 就能劫持）。
+    # 消息绑住服务端 challenge 与客户端 nonce，旧帧无法重放。
+    client_nonce = str(frame.get("nonce") or "").strip()
+    server_hmac = (
+        hmac_guard.compute_hmac(session_key, f"server:{conn.challenge}:{client_nonce}")
+        if client_nonce
+        else ""
+    )
     await conn.send(
         _frame(
             "AUTH_OK",
@@ -1029,6 +1043,9 @@ async def _handle_auth_response(conn: Connection, frame: dict) -> bool:
                 "server_time": int(time.time() * 1000),
                 # 手机标题栏要显示版本号，AUTH_OK 是它拿到这个数最省事的地方。
                 "server_version": store.SERVER_VERSION,
+                # 稳定标识：换了 IP 手机靠它认回同一台电脑。
+                "server_id": store.get_server_id(),
+                **({"server_hmac": server_hmac} if server_hmac else {}),
             },
             code=CODE_AUTH_SUCCESS,
         )
@@ -1196,7 +1213,13 @@ async def handle_connection(websocket: WebSocket) -> None:
     await conn.send(
         _frame(
             "AUTH_CHALLENGE",
-            {"challenge": conn.challenge, "device_mac": store.get_mac_address()},
+            {
+                "challenge": conn.challenge,
+                "device_mac": store.get_mac_address(),
+                # 客户端在回 HMAC 之前能据此避开「旧 IP 被另一台 HanDeck 占了」的误重配。
+                # 它挡不住复制这个公开标识的冒牌主机，真正的门槛是 AUTH_OK 的 server_hmac。
+                "server_id": store.get_server_id(),
+            },
         )
     )
     try:

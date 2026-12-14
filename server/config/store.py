@@ -313,6 +313,34 @@ def get_server_name() -> str:
     return name or socket.gethostname() or "HanDeck"
 
 
+_server_id_cache: str | None = None
+
+
+def get_server_id() -> str:
+    """本机持久标识：换 IP、换网卡、改设备名都不变。
+
+    手机端靠它在 mDNS 里认出「还是那台已配对的电脑」，把旧地址换成新地址。
+    随机 UUID 不携带任何密钥信息，写进明文 mDNS 不增加暴露面。
+    """
+    global _server_id_cache
+    if _server_id_cache:
+        return _server_id_cache
+    with _lock_for(ID_PATH):
+        # 等锁期间可能已被另一个线程填好，进锁后再判一次。
+        if _server_id_cache:
+            return _server_id_cache
+        identity = load_identity()
+        server_id = str(identity.get("server_id") or "").strip()
+        if not server_id:
+            server_id = uuid.uuid4().hex
+            identity["server_id"] = server_id
+            # 写失败也留着本次运行的值：一次会话内身份必须稳定，下次启动再补。
+            if write_json(ID_PATH, identity):
+                logger.info("已生成本机标识（server_id）")
+        _server_id_cache = server_id
+        return server_id
+
+
 def get_language() -> str:
     """界面语言偏好：system / zh / en。校验在 i18n 里做，这里只负责读写。"""
     return str(load_identity().get("lang") or "system").strip().lower()
@@ -708,4 +736,6 @@ def init() -> bool:
                 _backup_broken_file(ORDERLIST_PATH)
             write_json(ORDERLIST_PATH, DEFAULT_ORDERLIST)
             logger.info("已创建默认 %s", ORDERLIST_PATH)
+    # 老版本的 id.json 没有标识，升级后补一次；手机靠它认出换过 IP 的同一台电脑。
+    get_server_id()
     return first_run
