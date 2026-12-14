@@ -12,7 +12,6 @@ from __future__ import annotations
 import logging
 import socket
 import threading
-import uuid
 
 from zeroconf import ServiceInfo, Zeroconf
 
@@ -45,8 +44,10 @@ class MDNSService:
     def _build_info(self, ip: str, port: int) -> ServiceInfo:
         server_name = store.get_server_name()
         hostname = socket.gethostname() or "handeck"
-        # service 实例名必须唯一且为 ASCII，冲突时 zeroconf 才能自动改名
-        instance = f"{hostname}-{uuid.uuid4().hex[:6]}"
+        # service 实例名必须唯一且为 ASCII，冲突时 zeroconf 才能自动改名。
+        # 用 server_id 前 6 位而不是随机短码：换 IP 重播时名字不变，客户端看到的是
+        # 「服务更新」，而不是「一台消失、另一台出现」。
+        instance = f"{hostname}-{store.get_server_id()[:6]}"
         return ServiceInfo(
             SERVICE_TYPE,
             f"{instance}.{SERVICE_TYPE}",
@@ -112,13 +113,31 @@ class MDNSService:
             return self.start(ip, port)
 
     def ensure_ip(self, ip: str, port: int) -> bool:
-        """IP 或端口变化时重新广播，返回是否发生了重播。"""
+        """IP 或端口变化时重新广播，返回是否发生了重播。
+
+        只换 ServiceInfo、复用同一个 Zeroconf 实例：关掉再新建时，旧 socket 在
+        Windows 上会留下错误状态（WinError 59），新实例虽然能把广播发出去，
+        却收不到别人的查询——手机扫描永远是空列表，只有重启进程才恢复。
+        """
         with self._lock:
             if not self.running:
                 return self.start(ip, port)
             if self._ip == ip and self._port == port:
                 return False
             logger.info("网络地址变化 %s:%s → %s:%s，重播 mDNS", self._ip, self._port, ip, port)
-            self.stop()
-            self.start(ip, port)
+            old_info = self._info
+            try:
+                info = self._build_info(ip, port)
+                if old_info is not None:
+                    self._zeroconf.unregister_service(old_info)
+                self._zeroconf.register_service(info, allow_name_change=True)
+            except Exception as exc:
+                # 复用失败才退回重建：至少广播还能继续。
+                logger.warning("复用实例重播失败，改为重建: %s", exc)
+                self.stop()
+                return self.start(ip, port)
+            self._info = info
+            self._ip = ip
+            self._port = port
+            logger.info("mDNS 已重播 %s → %s:%s", info.name, ip, port)
             return True
