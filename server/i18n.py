@@ -244,8 +244,11 @@ def is_english() -> bool:
     return current() == PREF_EN
 
 
-def t(text: str, **vars: object) -> str:
-    """取译文。缺翻译就返回中文原文；占位符出错也不抛异常。"""
+def t(text: str, /, **vars: object) -> str:
+    """取译文。缺翻译就返回中文原文；占位符出错也不抛异常。
+
+    text 是位置参数：模板里的 {text} 这类占位符才能作为关键字传进来。
+    """
     key = str(text)
     out = _EN.get(key, key) if is_english() else key
     if vars:

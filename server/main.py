@@ -300,6 +300,8 @@ def _run_uvicorn(port: int) -> None:
         log_config=None,
         access_log=False,
         loop="asyncio",
+        ws_ping_interval=180,
+        ws_ping_timeout=30,
     )
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
