@@ -1,0 +1,23 @@
+# 生成物 / 缓存：入库的只有源码、脚本与素材
+/dist/
+/Apk/
+**/build/
+**/.gradle/
+**/.kotlin/
+**/node_modules/
+**/out/
+**/local.properties
+**/.idea/
+*.iml
+*.log
+
+# 第三方仓库克隆（remotion-dev/skills），不属于本仓库
+/视频/skills/
+
+# 私密：Android 签名密钥与明文口令，绝不入库
+/Android/
+*.jks
+*.keystore
+*.p12
+*.pfx
+**/key.properties

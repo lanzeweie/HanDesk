@@ -1,0 +1,18 @@
+View product identity
+You can share the Store deep link to help customers find your product on the store.
+Package/Identity/Name
+553787E6.5091851C1C97B 
+Package/Identity/Publisher
+CN=682603F3-E654-46AF-88D2-004B86667556 
+Package/Properties/PublisherDisplayName
+涵涵 
+Package Family Name (PFN)
+553787E6.5091851C1C97B_bwz770w7pshn4 
+Package SID
+S-1-15-2-2391368412-816367982-358675625-2480179991-2733839344-3481238623-3277750396 
+Store ID
+9PC5ZQBJRT5W 
+Store deep link
+ms-windows-store://pdp/?productid=9PC5ZQBJRT5W
+Web Store URL
+https://apps.microsoft.com/detail/9PC5ZQBJRT5W

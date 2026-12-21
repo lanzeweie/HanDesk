@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HanDeck 的 MSIX 清单模板。
+  build-msix.ps1 会读本文件，把 Identity 的 Name / Publisher / Version 换成当次构建值，
+  写到 build-msix\AppxManifest.xml 再打包。**不要手改生成出来的那份。**
+
+  目录包按原层级放在 VFS\ProgramFilesX64\HanDeck，保留编辑器与托盘资源。
+
+  Identity：
+    Name / Publisher 取自 Partner Center 分配的产品标识
+    （Store ID 9PC5ZQBJRT5W）。签名证书的 Subject 必须与 Publisher 一字不差，
+    否则安装报 0x80073D2C；-CreateTestCertificate 就是按这个 Subject 建的自签证书。
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
+  IgnorableNamespaces="uap uap10 rescap desktop">
+
+  <Identity Name="553787E6.5091851C1C97B"
+            Publisher="CN=682603F3-E654-46AF-88D2-004B86667556"
+            Version="1.0.0.0"
+            ProcessorArchitecture="x64" />
+
+  <Properties>
+    <!--
+      显示名走语言资源：简体中文系统显示「涵涵轻控」，其余语言回落 HanDeck。
+      资源在 Resources\<语言>\Resources.resw，由 build-msix.ps1 的 makepri 编进 resources.pri；
+      URI 里的 Resources 就是 resw 所在的文件夹（PRI 资源树同名子树），少写就对不上。
+      不要在这里直接写中文——直接写死就再也分不了国内外。
+    -->
+    <DisplayName>ms-resource:///Resources/AppDisplayName</DisplayName>
+    <PublisherDisplayName>涵涵</PublisherDisplayName>
+    <Description>涵涵轻控 HanDeck · 躺在床上单手用手机操控电脑：音量、亮度、触控板、媒体播放与自定义指令，局域网直连。</Description>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <uap10:PackageIntegrity>
+      <uap10:Content Enforcement="on" />
+    </uap10:PackageIntegrity>
+  </Properties>
+
+  <Resources>
+    <Resource Language="zh-CN" />
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Applications>
+    <Application Id="HanDeck"
+                 Executable="VFS\ProgramFilesX64\HanDeck\HanDeckServer.exe"
+                 EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements BackgroundColor="transparent"
+                          DisplayName="ms-resource:///Resources/AppDisplayName"
+                          Square150x150Logo="Assets\ZDSERVER-Square150x150Logo.png"
+                          Square44x44Logo="Assets\ZDSERVER-Square44x44Logo.png"
+                          Description="局域网手机遥控电脑">
+        <uap:DefaultTile Wide310x150Logo="Assets\ZDSERVER-Wide310x150Logo.png"
+                         Square310x310Logo="Assets\ZDSERVER-Square310x310Logo.png"
+                         Square71x71Logo="Assets\ZDSERVER-Square71x71Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!--
+          MSIX 下写 HKCU\...\Run 会被注册表虚拟化拦掉，托盘里的「开机自启动」开关因此不生效。
+          开机自启改用系统 StartupTask：默认关闭，用户可在「设置 → 应用 → 启动」里打开。
+          DisplayName 同样是本地化字符串，跟应用显示名共用同一个资源键。
+        -->
+        <desktop:Extension Category="windows.startupTask"
+                           Executable="VFS\ProgramFilesX64\HanDeck\HanDeckServer.exe"
+                           EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="HanDeckStartup"
+                               Enabled="false"
+                               DisplayName="ms-resource:///Resources/AppDisplayName" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- 托盘常驻的桌面进程本体。 -->
+    <rescap:Capability Name="runFullTrust" />
+    <!-- 手机在同一局域网连 WebSocket（5202）与 mDNS 发现。 -->
+    <Capability Name="internetClientServer" />
+    <Capability Name="privateNetworkClientServer" />
+  </Capabilities>
+
+  <!--
+    防火墙例外。不加这段，每次版本更新都会重新弹一次「是否允许访问网络」。
+
+    原因：Windows 防火墙按 exe 的完整路径识别程序，而 MSIX 每次升级都装进新目录
+    （..._<版本号>_x64__<发布者哈希>\），路径一变就成了陌生程序。用户在弹窗里点出来的
+    规则也不归包所有，旧版本目录删掉后只会剩下指向空路径的死条目。
+
+    desktop2:FirewallRules 是包级扩展（不属于某个 Application）：规则归包所有，
+    部署与更新时按当前包路径导入，卸载时随之清理。
+
+    - Executable 写包内实际路径，与上方 Application 的 Executable 一致。
+    - Profile 用 domainAndPrivate：家用与公司域都算可信局域网；public 不放行，
+      否则连上咖啡店 WiFi 时，同网段任何人都能连 5202。
+    - 端口跟着实际监听走：TCP 5202 是 WebSocket 与编辑器，UDP 5353 是 zeroconf 的
+      mDNS 收发。在 id.json 里改过端口的话这里要同步，否则新端口照样会触发询问。
+  -->
+  <Extensions>
+    <desktop2:Extension Category="windows.firewallRules">
+      <desktop2:FirewallRules Executable="VFS\ProgramFilesX64\HanDeck\HanDeckServer.exe">
+        <desktop2:Rule Direction="in" IPProtocol="TCP" LocalPortMin="5202" LocalPortMax="5202" Profile="domainAndPrivate" />
+        <desktop2:Rule Direction="in" IPProtocol="UDP" LocalPortMin="5353" LocalPortMax="5353" Profile="domainAndPrivate" />
+      </desktop2:FirewallRules>
+    </desktop2:Extension>
+  </Extensions>
+
+</Package>

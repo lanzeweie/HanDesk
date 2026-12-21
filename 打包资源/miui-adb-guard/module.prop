@@ -1,0 +1,6 @@
+id=miui_adb_guard
+name=MIUI ADB Guard
+version=v1.0
+versionCode=1
+author=HanDeck
+description=Keeps MIUI USB debugging (security settings) / install via USB enabled, and pins adbd to TCP 5555

@@ -1,0 +1,1615 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>涵涵轻控 (HanDeck) - 16:9 视频片头动效</title>
+  <style>
+    /* ==========================================================================
+       1. Design Tokens & Theme Variables
+       ========================================================================== */
+    :root {
+      --font-sans: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+      /* Light Theme (Default - matches HanDeck clean white/blue aesthetic) */
+      --bg-stage: #F8FAFC;
+      --bg-grid-dot: rgba(15, 23, 42, 0.08);
+      --text-primary: #0F172A;
+      --text-secondary: #475569;
+      --text-muted: #94A3B8;
+      --brand-blue: #0284C7;
+      --brand-blue-2: #2563EB;
+      --brand-cyan: #06B6D4;
+
+      --card-bg: rgba(255, 255, 255, 0.86);
+      --card-border: rgba(255, 255, 255, 0.95);
+      --card-stroke: rgba(15, 23, 42, 0.06);
+      --card-shadow: 0 24px 60px -15px rgba(15, 23, 42, 0.08), 0 8px 20px -8px rgba(2, 132, 199, 0.06);
+
+      --pill-bg: rgba(255, 255, 255, 0.92);
+      --pill-border: rgba(15, 23, 42, 0.08);
+      --pill-shadow: 0 10px 28px -6px rgba(15, 23, 42, 0.07);
+
+      --shield-bg: rgba(224, 242, 254, 0.85);
+      --shield-border: rgba(2, 132, 199, 0.28);
+      --shield-text: #0369A1;
+
+      --glow-1: rgba(56, 189, 248, 0.22);
+      --glow-2: rgba(37, 99, 235, 0.14);
+      --glow-3: rgba(14, 165, 233, 0.16);
+
+      --capsule-bg: #111827;
+      --capsule-border: rgba(255, 255, 255, 0.12);
+      --capsule-shadow: 0 24px 50px -12px rgba(15, 23, 42, 0.35);
+
+      --footer-bg: rgba(255, 255, 255, 0.82);
+      --footer-border: rgba(15, 23, 42, 0.07);
+    }
+
+    [data-theme="dark"] {
+      --bg-stage: #0B1120;
+      --bg-grid-dot: rgba(148, 163, 184, 0.12);
+      --text-primary: #F8FAFC;
+      --text-secondary: #CBD5E1;
+      --text-muted: #64748B;
+      --brand-blue: #38BDF8;
+      --brand-blue-2: #3B82F6;
+      --brand-cyan: #22D3EE;
+
+      --card-bg: rgba(15, 23, 42, 0.72);
+      --card-border: rgba(56, 189, 248, 0.18);
+      --card-stroke: rgba(148, 163, 184, 0.14);
+      --card-shadow: 0 28px 64px -15px rgba(0, 0, 0, 0.6), 0 0 40px -10px rgba(56, 189, 248, 0.12);
+
+      --pill-bg: rgba(30, 41, 59, 0.78);
+      --pill-border: rgba(148, 163, 184, 0.18);
+      --pill-shadow: 0 12px 30px -6px rgba(0, 0, 0, 0.45);
+
+      --shield-bg: rgba(12, 74, 110, 0.55);
+      --shield-border: rgba(56, 189, 248, 0.38);
+      --shield-text: #7DD3FC;
+
+      --glow-1: rgba(14, 165, 233, 0.22);
+      --glow-2: rgba(37, 99, 235, 0.22);
+      --glow-3: rgba(6, 182, 212, 0.16);
+
+      --capsule-bg: #1E293B;
+      --capsule-border: rgba(56, 189, 248, 0.28);
+      --capsule-shadow: 0 24px 60px -10px rgba(0, 0, 0, 0.65), 0 0 32px rgba(56, 189, 248, 0.12);
+
+      --footer-bg: rgba(15, 23, 42, 0.76);
+      --footer-border: rgba(148, 163, 184, 0.15);
+    }
+
+    /* ==========================================================================
+       2. Viewport & Broadcast Player Shell
+       ========================================================================== */
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #090d16;
+      font-family: var(--font-sans);
+      color: #E2E8F0;
+      user-select: none;
+    }
+
+    .app-shell {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 20px 88px 20px;
+      transition: padding 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+      position: relative;
+    }
+
+    body.clean-mode .app-shell {
+      padding: 0;
+    }
+
+    /* Responsive 16:9 Stage Container */
+    .stage-container {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      width: min(94vw, calc((100vh - 116px) * 16 / 9));
+      max-height: calc(100vh - 116px);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      background: var(--bg-stage);
+      transition: border-radius 0.3s ease, box-shadow 0.3s ease, width 0.3s ease, max-height 0.3s ease;
+    }
+
+    body.clean-mode .stage-container {
+      width: min(100vw, calc(100vh * 16 / 9));
+      max-height: 100vh;
+      border-radius: 0;
+      box-shadow: none;
+    }
+
+    /* Logical 1920x1080 Canvas scaled dynamically via JS for pixel-perfect 16:9 layout */
+    .stage {
+      width: 1920px;
+      height: 1080px;
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: top left;
+      background-color: var(--bg-stage);
+      overflow: hidden;
+      transition: background-color 0.4s ease;
+    }
+
+    /* ==========================================================================
+       3. Ambient Background Layer (Dot Grid, Radial Glows, Particles)
+       ========================================================================== */
+    .bg-grid {
+      position: absolute;
+      inset: -60px;
+      background-image: radial-gradient(var(--bg-grid-dot) 2px, transparent 2px);
+      background-size: 44px 44px;
+      pointer-events: none;
+      will-change: transform;
+    }
+
+    .bg-glow {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(110px);
+      pointer-events: none;
+      will-change: transform, opacity;
+    }
+
+    .glow-1 {
+      width: 900px;
+      height: 900px;
+      background: radial-gradient(circle, var(--glow-1) 0%, transparent 70%);
+      top: -260px;
+      left: -140px;
+    }
+
+    .glow-2 {
+      width: 960px;
+      height: 960px;
+      background: radial-gradient(circle, var(--glow-2) 0%, transparent 70%);
+      bottom: -320px;
+      right: -120px;
+    }
+
+    .glow-3 {
+      width: 720px;
+      height: 720px;
+      background: radial-gradient(circle, var(--glow-3) 0%, transparent 70%);
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+    }
+
+    .particles-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .particle {
+      position: absolute;
+      border-radius: 50%;
+      background: var(--brand-blue);
+      opacity: 0.2;
+      will-change: transform, opacity;
+    }
+
+    /* ==========================================================================
+       4. Scene Containers
+       ========================================================================== */
+    .scene {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      will-change: transform, opacity;
+    }
+
+    /* ==========================================================================
+       5. SCENE 1: 场景痛点与快捷触发 (0.0s – 3.5s)
+       ========================================================================== */
+    .s1-headline-wrap {
+      text-align: center;
+      margin-bottom: 76px;
+    }
+
+    .s1-kicker {
+      font-size: 38px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      letter-spacing: 0.04em;
+      margin-bottom: 22px;
+      will-change: transform, opacity;
+    }
+
+    .s1-title {
+      font-size: 86px;
+      font-weight: 800;
+      color: var(--text-primary);
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      will-change: transform, opacity;
+    }
+
+    .s1-title .accent {
+      background: linear-gradient(135deg, var(--brand-blue) 0%, var(--brand-blue-2) 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .s1-pills-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 28px;
+      position: relative;
+      padding: 20px;
+    }
+
+    .action-pill {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 24px 38px;
+      border-radius: 999px;
+      background: var(--pill-bg);
+      border: 2px solid var(--pill-border);
+      box-shadow: var(--pill-shadow);
+      color: var(--text-primary);
+      font-size: 30px;
+      font-weight: 600;
+      backdrop-filter: blur(16px);
+      will-change: transform, opacity, box-shadow, border-color, background-color;
+      transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .action-pill svg {
+      width: 34px;
+      height: 34px;
+      color: var(--brand-blue);
+      transition: color 0.2s ease, transform 0.2s ease;
+    }
+
+    .action-pill.active {
+      background: linear-gradient(135deg, #0284C7 0%, #2563EB 100%);
+      border-color: rgba(255, 255, 255, 0.35);
+      color: #FFFFFF;
+      box-shadow: 0 20px 44px -8px rgba(37, 99, 235, 0.45), 0 0 0 6px rgba(56, 189, 248, 0.22);
+    }
+
+    .action-pill.active svg {
+      color: #FFFFFF;
+      transform: scale(1.1);
+    }
+
+    .pill-ripple {
+      position: absolute;
+      inset: -6px;
+      border-radius: 999px;
+      border: 3px solid var(--brand-blue);
+      opacity: 0;
+      pointer-events: none;
+      will-change: transform, opacity;
+    }
+
+    /* Simulated Glowing Tap Cursor */
+    .tap-cursor {
+      position: absolute;
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(56, 189, 248, 0.95) 0%, rgba(37, 99, 235, 0.45) 55%, transparent 75%);
+      box-shadow: 0 0 28px rgba(56, 189, 248, 0.85);
+      pointer-events: none;
+      top: 0;
+      left: 0;
+      z-index: 20;
+      will-change: transform, opacity;
+    }
+
+    .tap-cursor::after {
+      content: '';
+      position: absolute;
+      inset: 14px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      box-shadow: 0 0 12px #FFFFFF;
+    }
+
+    /* ==========================================================================
+       6. SCENE 2: 局域网直连架构与安全生态 (3.5s – 8.2s)
+       ========================================================================== */
+    .s2-layout {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 1520px;
+      position: relative;
+    }
+
+    .s2-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      position: relative;
+      z-index: 2;
+    }
+
+    .device-card {
+      width: 460px;
+      padding: 46px 40px;
+      border-radius: 36px;
+      background: var(--card-bg);
+      border: 1.5px solid var(--card-stroke);
+      box-shadow: var(--card-shadow);
+      backdrop-filter: blur(24px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      will-change: transform, opacity;
+    }
+
+    .device-icon-wrap {
+      width: 144px;
+      height: 144px;
+      margin-bottom: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .device-title {
+      font-size: 42px;
+      font-weight: 800;
+      color: var(--text-primary);
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+
+    .device-sub {
+      font-size: 28px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin-bottom: 14px;
+    }
+
+    .device-tag {
+      font-size: 20px;
+      font-weight: 500;
+      color: var(--text-muted);
+      background: rgba(148, 163, 184, 0.12);
+      padding: 8px 18px;
+      border-radius: 999px;
+      line-height: 1.3;
+    }
+
+    /* Center LAN Connection */
+    .s2-connection {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 0 24px;
+      position: relative;
+      will-change: transform, opacity;
+    }
+
+    .lan-svg {
+      width: 480px;
+      height: 160px;
+      overflow: visible;
+    }
+
+    .lan-label {
+      margin-top: 8px;
+      font-size: 30px;
+      font-weight: 700;
+      color: var(--brand-blue);
+      letter-spacing: 0.08em;
+    }
+
+    /* Security Protocol Pill with Shimmer */
+    .s2-shield-wrap {
+      margin-top: 46px;
+      position: relative;
+      z-index: 3;
+      will-change: transform, opacity;
+    }
+
+    .shield-badge {
+      position: relative;
+      overflow: hidden;
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      padding: 18px 40px;
+      border-radius: 999px;
+      background: var(--shield-bg);
+      border: 1.5px solid var(--shield-border);
+      color: var(--shield-text);
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      backdrop-filter: blur(12px);
+      box-shadow: 0 12px 32px -8px rgba(2, 132, 199, 0.2);
+    }
+
+    .shield-shimmer {
+      position: absolute;
+      top: 0;
+      left: -100%;
+      width: 60%;
+      height: 100%;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.65), transparent);
+      transform: skewX(-24deg);
+      pointer-events: none;
+      will-change: transform;
+    }
+
+    /* Vertical Dashed Line to Community */
+    .s2-vline-wrap {
+      height: 76px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Community Bottom Node */
+    .community-card {
+      display: flex;
+      align-items: center;
+      gap: 28px;
+      padding: 26px 46px;
+      border-radius: 28px;
+      background: var(--card-bg);
+      border: 1.5px solid var(--card-stroke);
+      box-shadow: var(--card-shadow);
+      backdrop-filter: blur(20px);
+      will-change: transform, opacity;
+    }
+
+    .community-text-title {
+      font-size: 32px;
+      font-weight: 800;
+      color: var(--text-primary);
+      margin-bottom: 4px;
+    }
+
+    .community-text-sub {
+      font-size: 23px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    /* ==========================================================================
+       7. SCENE 3: 品牌主视觉定格 (8.2s – 13.0s+)
+       ========================================================================== */
+    .s3-hero {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      width: 1480px;
+    }
+
+    .s3-brand-title {
+      font-size: 148px;
+      font-weight: 900;
+      color: var(--text-primary);
+      letter-spacing: 0.04em;
+      line-height: 1.08;
+      margin-bottom: 18px;
+      will-change: transform, opacity;
+    }
+
+    .s3-brand-sub {
+      font-size: 62px;
+      font-weight: 800;
+      background: linear-gradient(135deg, var(--brand-blue) 0%, var(--brand-blue-2) 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 34px;
+      will-change: transform, opacity, letter-spacing;
+    }
+
+    .s3-brand-desc {
+      font-size: 34px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      letter-spacing: 0.03em;
+      margin-bottom: 72px;
+      will-change: transform, opacity;
+    }
+
+    /* Dark Capsule Banner: 现在，再次重置 [NEW] */
+    .s3-capsule {
+      width: 920px;
+      padding: 28px 44px;
+      border-radius: 999px;
+      background: var(--capsule-bg);
+      border: 1.5px solid var(--capsule-border);
+      box-shadow: var(--capsule-shadow);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 64px;
+      will-change: transform, opacity;
+    }
+
+    .s3-capsule-text {
+      font-size: 38px;
+      font-weight: 700;
+      color: #F8FAFC;
+      letter-spacing: 0.04em;
+    }
+
+    .s3-new-badge {
+      padding: 10px 28px;
+      border-radius: 999px;
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      color: #38BDF8;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1.5px solid rgba(56, 189, 248, 0.55);
+      box-shadow: 0 0 24px rgba(56, 189, 248, 0.35);
+      will-change: box-shadow, transform;
+    }
+
+    /* Footer Badges */
+    .s3-footer {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 32px;
+      will-change: transform, opacity;
+    }
+
+    .footer-pill {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      padding: 18px 34px;
+      border-radius: 22px;
+      background: var(--footer-bg);
+      border: 1.5px solid var(--footer-border);
+      box-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.08);
+      backdrop-filter: blur(12px);
+    }
+
+    .footer-pill-info {
+      text-align: left;
+    }
+
+    .footer-pill-name {
+      font-size: 24px;
+      font-weight: 700;
+      color: var(--text-primary);
+      line-height: 1.2;
+    }
+
+    .footer-pill-sub {
+      font-size: 19px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    /* ==========================================================================
+       8. Floating Video Control Bar (Outside 16:9 Frame)
+       ========================================================================== */
+    .control-bar {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 10px 18px;
+      border-radius: 16px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      backdrop-filter: blur(18px);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+      z-index: 100;
+      max-width: 96vw;
+      transition: opacity 0.3s ease, transform 0.3s ease;
+    }
+
+    body.clean-mode .control-bar {
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, 24px);
+    }
+
+    .ctrl-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      background: rgba(30, 41, 59, 0.7);
+      color: #E2E8F0;
+      font-size: 13px;
+      font-weight: 600;
+      font-family: var(--font-sans);
+      cursor: pointer;
+      transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.12s ease;
+      white-space: nowrap;
+    }
+
+    .ctrl-btn:hover {
+      background: rgba(51, 65, 85, 0.9);
+      border-color: rgba(56, 189, 248, 0.45);
+      color: #FFFFFF;
+    }
+
+    .ctrl-btn:active {
+      transform: scale(0.96);
+    }
+
+    .ctrl-btn.primary {
+      background: linear-gradient(135deg, #0284C7, #2563EB);
+      border-color: transparent;
+      color: #FFFFFF;
+    }
+
+    .ctrl-btn.active-state {
+      background: rgba(2, 132, 199, 0.25);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #7DD3FC;
+    }
+
+    .ctrl-btn svg {
+      width: 16px;
+      height: 16px;
+    }
+
+    .timeline-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 220px;
+    }
+
+    .timecode {
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: #94A3B8;
+      min-width: 82px;
+      text-align: center;
+    }
+
+    .scrubber {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 160px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.25);
+      outline: none;
+      cursor: pointer;
+    }
+
+    .scrubber::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #38BDF8;
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.8);
+      cursor: pointer;
+    }
+
+    .scene-pills {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: rgba(15, 23, 42, 0.6);
+      padding: 3px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.12);
+    }
+
+    .scene-dot-btn {
+      padding: 4px 10px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: #94A3B8;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .scene-dot-btn.active {
+      background: rgba(56, 189, 248, 0.2);
+      color: #38BDF8;
+    }
+
+    .divider {
+      width: 1px;
+      height: 22px;
+      background: rgba(148, 163, 184, 0.18);
+    }
+
+    /* Clean Mode Toast */
+    .toast {
+      position: fixed;
+      top: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-16px);
+      padding: 10px 22px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.86);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #F8FAFC;
+      font-size: 13px;
+      font-weight: 500;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s ease, transform 0.3s ease;
+      z-index: 200;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    @media (max-width: 1024px) {
+      .scene-pills, .divider.hide-sm { display: none; }
+      .scrubber { width: 100px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toast" id="toast">已进入纯净录屏模式 · 按 H 键恢复控制栏</div>
+
+  <div class="app-shell">
+    <!-- 16:9 Broadcast Stage -->
+    <div class="stage-container" id="stageContainer">
+      <div class="stage" id="stage">
+        <!-- Ambient Background -->
+        <div class="bg-grid" id="bgGrid"></div>
+        <div class="bg-glow glow-1" id="glow1"></div>
+        <div class="bg-glow glow-2" id="glow2"></div>
+        <div class="bg-glow glow-3" id="glow3"></div>
+        <div class="particles-layer" id="particlesLayer"></div>
+
+        <!-- ================================================================
+             SCENE 1: 场景痛点与快捷触发 (0.0s – 3.5s)
+             ================================================================ -->
+        <section class="scene" id="scene1">
+          <div class="s1-headline-wrap">
+            <div class="s1-kicker" id="s1Kicker">躺平在沙发或床上？</div>
+            <h1 class="s1-title" id="s1Title">无需起身，<span class="accent">一键轻控电脑</span></h1>
+          </div>
+
+          <div class="s1-pills-row" id="s1PillsRow">
+            <div class="tap-cursor" id="tapCursor"></div>
+
+            <!-- Pill 1: 调音量 -->
+            <div class="action-pill" id="pill0">
+              <div class="pill-ripple" id="ripple0"></div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+              </svg>
+              <span>调音量</span>
+            </div>
+
+            <!-- Pill 2: 切歌 -->
+            <div class="action-pill" id="pill1">
+              <div class="pill-ripple" id="ripple1"></div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="5 4 15 12 5 20 5 4"></polygon>
+                <line x1="19" y1="5" x2="19" y2="19"></line>
+              </svg>
+              <span>切歌</span>
+            </div>
+
+            <!-- Pill 3: 关显示器 -->
+            <div class="action-pill" id="pill2">
+              <div class="pill-ripple" id="ripple2"></div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                <line x1="8" y1="21" x2="16" y2="21"></line>
+                <line x1="12" y1="17" x2="12" y2="21"></line>
+              </svg>
+              <span>关显示器</span>
+            </div>
+
+            <!-- Pill 4: 锁屏 -->
+            <div class="action-pill" id="pill3">
+              <div class="pill-ripple" id="ripple3"></div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              </svg>
+              <span>锁屏</span>
+            </div>
+
+            <!-- Pill 5: 关机 -->
+            <div class="action-pill" id="pill4">
+              <div class="pill-ripple" id="ripple4"></div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+                <line x1="12" y1="2" x2="12" y2="12"></line>
+              </svg>
+              <span>关机</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================
+             SCENE 2: 局域网直连架构与安全生态 (3.5s – 8.2s)
+             ================================================================ -->
+        <section class="scene" id="scene2">
+          <div class="s2-layout">
+            <div class="s2-top-row">
+              <!-- Left Card: HanDeck (Windows) -->
+              <div class="device-card" id="s2LeftCard">
+                <div class="device-icon-wrap">
+                  <!-- Custom HanDeck App Icon SVG -->
+                  <svg width="136" height="136" viewBox="0 0 136 136" fill="none">
+                    <rect width="136" height="136" rx="32" fill="#0B0F19"/>
+                    <!-- Soft Cyan Blob -->
+                    <circle cx="66" cy="70" r="38" fill="#38BDF8" fill-opacity="0.88"/>
+                    <!-- Top-left Card -->
+                    <rect x="24" y="24" width="30" height="38" rx="7" transform="rotate(-12 24 24)" fill="#F8FAFC"/>
+                    <rect x="30" y="34" width="16" height="4" rx="2" transform="rotate(-12 30 34)" fill="#10B981"/>
+                    <rect x="32" y="42" width="12" height="4" rx="2" transform="rotate(-12 32 42)" fill="#94A3B8"/>
+                    <!-- Center Dark Diamond -->
+                    <rect x="52" y="52" width="34" height="34" rx="8" transform="rotate(28 69 69)" fill="#0F172A"/>
+                    <!-- Top-right Star -->
+                    <path d="M98 22L103.5 34L116.5 35.5L106.8 44.5L109.5 57.5L98 51L86.5 57.5L89.2 44.5L79.5 35.5L92.5 34L98 22Z" fill="#FACC15"/>
+                    <!-- Bottom-right Laptop -->
+                    <rect x="68" y="84" width="42" height="26" rx="5" fill="#1E293B" stroke="#34D399" stroke-width="2.5"/>
+                    <rect x="62" y="110" width="54" height="7" rx="3.5" fill="#94A3B8"/>
+                  </svg>
+                </div>
+                <div class="device-title">HanDeck</div>
+                <div class="device-sub">Windows</div>
+                <div class="device-tag">未来支持 Linux · macOS · Android TV</div>
+              </div>
+
+              <!-- Center: LAN Direct Connection -->
+              <div class="s2-connection" id="s2Connection">
+                <svg class="lan-svg" viewBox="0 0 480 160" fill="none">
+                  <!-- Base Dashed Line -->
+                  <line x1="20" y1="88" x2="460" y2="88" stroke="rgba(2, 132, 199, 0.22)" stroke-width="4" stroke-dasharray="10 10" stroke-linecap="round"/>
+
+                  <!-- Bidirectional Animated Data Pulses -->
+                  <circle id="pulseRight1" cx="20" cy="88" r="7" fill="#0284C7"/>
+                  <circle id="pulseRight2" cx="20" cy="88" r="5" fill="#38BDF8"/>
+                  <circle id="pulseLeft1" cx="460" cy="88" r="7" fill="#2563EB"/>
+
+                  <!-- Center Wi-Fi Icon Ripples -->
+                  <g transform="translate(240, 88)">
+                    <circle cx="0" cy="0" r="10" fill="#0284C7"/>
+                    <path id="wifiArc1" d="M -22 -18 A 28 28 0 0 1 22 -18" stroke="#0284C7" stroke-width="6" stroke-linecap="round" fill="none"/>
+                    <path id="wifiArc2" d="M -40 -34 A 52 52 0 0 1 40 -34" stroke="#38BDF8" stroke-width="6" stroke-linecap="round" fill="none"/>
+                    <path id="wifiArc3" d="M -58 -50 A 76 76 0 0 1 58 -50" stroke="#7DD3FC" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+                  </g>
+                </svg>
+                <div class="lan-label">局域网直连</div>
+              </div>
+
+              <!-- Right Card: HanDeck-client (Android) -->
+              <div class="device-card" id="s2RightCard">
+                <div class="device-icon-wrap">
+                  <!-- Custom HanDeck-client Concentric Blue Rings SVG -->
+                  <svg width="136" height="136" viewBox="0 0 136 136" fill="none">
+                    <circle cx="68" cy="68" r="64" fill="#BFDBFE"/>
+                    <circle cx="68" cy="68" r="46" fill="#3B82F6"/>
+                    <circle cx="68" cy="68" r="24" fill="#0F172A"/>
+                  </svg>
+                </div>
+                <div class="device-title">HanDeck-client</div>
+                <div class="device-sub">Android</div>
+                <div class="device-tag">低延迟 · 零公网依赖</div>
+              </div>
+            </div>
+
+            <!-- Security Protocol Badge -->
+            <div class="s2-shield-wrap" id="s2ShieldWrap">
+              <div class="shield-badge">
+                <div class="shield-shimmer" id="shieldShimmer"></div>
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                  <polyline points="9 12 11 14 15 10"></polyline>
+                </svg>
+                <span>采用 PBKDF2 + HMAC-SHA256 安全协议</span>
+              </div>
+            </div>
+
+            <!-- Vertical Dashed Line -->
+            <div class="s2-vline-wrap">
+              <svg width="12" height="76" viewBox="0 0 12 76" fill="none">
+                <line id="s2VLine" x1="6" y1="0" x2="6" y2="76" stroke="#38BDF8" stroke-width="4" stroke-dasharray="8 8" stroke-linecap="round"/>
+              </svg>
+            </div>
+
+            <!-- Community Bottom Node -->
+            <div class="community-card" id="s2Community">
+              <svg width="78" height="78" viewBox="0 0 78 78" fill="none">
+                <rect width="78" height="78" rx="20" fill="#0B0F19"/>
+                <circle cx="39" cy="40" r="22" fill="#38BDF8" fill-opacity="0.85"/>
+                <circle cx="24" cy="54" r="7" fill="#F97316"/>
+                <circle cx="54" cy="54" r="7" fill="#22C55E"/>
+                <path d="M55 15L58.5 22L66 23L60.5 28L62 35.5L55 31.8L48 35.5L49.5 28L44 23L51.5 22L55 15Z" fill="#FACC15"/>
+                <rect x="30" y="30" width="18" height="18" rx="4" transform="rotate(24 39 39)" fill="#0F172A"/>
+              </svg>
+              <div>
+                <div class="community-text-title">HanDeck 社区</div>
+                <div class="community-text-sub">用户分享自己的命令</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================
+             SCENE 3: 品牌主视觉定格 (8.2s – 13.0s+)
+             ================================================================ -->
+        <section class="scene" id="scene3">
+          <div class="s3-hero">
+            <h1 class="s3-brand-title" id="s3Title">涵涵轻控</h1>
+            <div class="s3-brand-sub" id="s3Sub">HanDeck</div>
+            <p class="s3-brand-desc" id="s3Desc">一套局域网内的桌面控制工具 · 预置快捷操作</p>
+
+            <div class="s3-capsule" id="s3Capsule">
+              <span class="s3-capsule-text">现在，再次重置</span>
+              <span class="s3-new-badge" id="s3NewBadge">NEW</span>
+            </div>
+
+            <div class="s3-footer" id="s3Footer">
+              <!-- GitHub Badge -->
+              <div class="footer-pill">
+                <svg width="40" height="40" viewBox="0 0 24 24" fill="currentColor" style="color: var(--text-primary);">
+                  <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/>
+                </svg>
+                <div class="footer-pill-info">
+                  <div class="footer-pill-name">GitHub</div>
+                  <div class="footer-pill-sub">github.com/lanzeweie/HanDesk</div>
+                </div>
+              </div>
+
+              <!-- Microsoft Store Badge -->
+              <div class="footer-pill">
+                <svg width="38" height="38" viewBox="0 0 24 24" fill="none">
+                  <rect x="1" y="1" width="10" height="10" rx="1.5" fill="#F25022"/>
+                  <rect x="13" y="1" width="10" height="10" rx="1.5" fill="#7FBA00"/>
+                  <rect x="1" y="13" width="10" height="10" rx="1.5" fill="#00A4EF"/>
+                  <rect x="13" y="13" width="10" height="10" rx="1.5" fill="#FFB900"/>
+                </svg>
+                <div class="footer-pill-info">
+                  <div class="footer-pill-name">Microsoft</div>
+                  <div class="footer-pill-sub">Q HanDeck</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       Floating Control Bar (Outside 16:9 Stage)
+       ======================================================================== -->
+  <div class="control-bar" id="controlBar">
+    <button class="ctrl-btn primary" id="btnPlayPause" title="播放 / 暂停 (Space)">
+      <svg id="iconPlayPause" viewBox="0 0 24 24" fill="currentColor">
+        <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+        <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+      </svg>
+      <span id="txtPlayPause">暂停</span>
+    </button>
+
+    <button class="ctrl-btn" id="btnReplay" title="重播 (R)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="1 4 1 10 7 10"></polyline>
+        <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+      </svg>
+      <span>重播</span>
+    </button>
+
+    <div class="timeline-group">
+      <input type="range" class="scrubber" id="scrubber" min="0" max="13000" step="16" value="0" />
+      <span class="timecode" id="timecode">00.0s / 13.0s</span>
+    </div>
+
+    <div class="scene-pills">
+      <button class="scene-dot-btn active" data-time="0">幕 1</button>
+      <button class="scene-dot-btn" data-time="3500">幕 2</button>
+      <button class="scene-dot-btn" data-time="8200">幕 3</button>
+    </div>
+
+    <div class="divider hide-sm"></div>
+
+    <button class="ctrl-btn" id="btnTheme" title="切换明暗主题">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="5"></circle>
+        <line x1="12" y1="1" x2="12" y2="3"></line>
+        <line x1="12" y1="21" x2="12" y2="23"></line>
+        <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+        <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+        <line x1="1" y1="12" x2="3" y2="12"></line>
+        <line x1="21" y1="12" x2="23" y2="12"></line>
+      </svg>
+      <span id="txtTheme">极简亮色</span>
+    </button>
+
+    <button class="ctrl-btn" id="btnSound" title="开启/关闭合成音效">
+      <svg id="iconSound" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+        <line x1="23" y1="9" x2="17" y2="15"></line>
+        <line x1="17" y1="9" x2="23" y2="15"></line>
+      </svg>
+      <span id="txtSound">音效关</span>
+    </button>
+
+    <button class="ctrl-btn" id="btnClean" title="纯净录屏模式 (H)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"></circle>
+        <circle cx="12" cy="12" r="3" fill="currentColor"></circle>
+      </svg>
+      <span>纯净录屏 (H)</span>
+    </button>
+
+    <button class="ctrl-btn" id="btnFullscreen" title="全屏 (F)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="15 3 21 3 21 9"></polyline>
+        <polyline points="9 21 3 21 3 15"></polyline>
+        <line x1="21" y1="3" x2="14" y2="10"></line>
+        <line x1="3" y1="21" x2="10" y2="14"></line>
+      </svg>
+    </button>
+  </div>
+
+  <script>
+    /**
+     * =========================================================================
+     * HanDeck 16:9 Broadcast Motion Graphics Engine
+     * Deterministic requestAnimationFrame timeline (0ms - 13000ms + ambient hold)
+     * =========================================================================
+     */
+    (function () {
+      const DURATION = 13000; // 13.0 seconds main choreography
+
+      // DOM Elements
+      const stageContainer = document.getElementById('stageContainer');
+      const stage = document.getElementById('stage');
+      const bgGrid = document.getElementById('bgGrid');
+      const glow1 = document.getElementById('glow1');
+      const glow2 = document.getElementById('glow2');
+      const glow3 = document.getElementById('glow3');
+      const particlesLayer = document.getElementById('particlesLayer');
+
+      // Scene 1
+      const scene1 = document.getElementById('scene1');
+      const s1Kicker = document.getElementById('s1Kicker');
+      const s1Title = document.getElementById('s1Title');
+      const tapCursor = document.getElementById('tapCursor');
+      const pills = [0, 1, 2, 3, 4].map(i => document.getElementById('pill' + i));
+      const ripples = [0, 1, 2, 3, 4].map(i => document.getElementById('ripple' + i));
+
+      // Scene 2
+      const scene2 = document.getElementById('scene2');
+      const s2LeftCard = document.getElementById('s2LeftCard');
+      const s2RightCard = document.getElementById('s2RightCard');
+      const s2Connection = document.getElementById('s2Connection');
+      const pulseRight1 = document.getElementById('pulseRight1');
+      const pulseRight2 = document.getElementById('pulseRight2');
+      const pulseLeft1 = document.getElementById('pulseLeft1');
+      const wifiArcs = [
+        document.getElementById('wifiArc1'),
+        document.getElementById('wifiArc2'),
+        document.getElementById('wifiArc3')
+      ];
+      const s2ShieldWrap = document.getElementById('s2ShieldWrap');
+      const shieldShimmer = document.getElementById('shieldShimmer');
+      const s2VLine = document.getElementById('s2VLine');
+      const s2Community = document.getElementById('s2Community');
+
+      // Scene 3
+      const scene3 = document.getElementById('scene3');
+      const s3Title = document.getElementById('s3Title');
+      const s3Sub = document.getElementById('s3Sub');
+      const s3Desc = document.getElementById('s3Desc');
+      const s3Capsule = document.getElementById('s3Capsule');
+      const s3NewBadge = document.getElementById('s3NewBadge');
+      const s3Footer = document.getElementById('s3Footer');
+
+      // Controls
+      const btnPlayPause = document.getElementById('btnPlayPause');
+      const iconPlayPause = document.getElementById('iconPlayPause');
+      const txtPlayPause = document.getElementById('txtPlayPause');
+      const btnReplay = document.getElementById('btnReplay');
+      const scrubber = document.getElementById('scrubber');
+      const timecode = document.getElementById('timecode');
+      const sceneButtons = document.querySelectorAll('.scene-dot-btn');
+      const btnTheme = document.getElementById('btnTheme');
+      const txtTheme = document.getElementById('txtTheme');
+      const btnSound = document.getElementById('btnSound');
+      const iconSound = document.getElementById('iconSound');
+      const txtSound = document.getElementById('txtSound');
+      const btnClean = document.getElementById('btnClean');
+      const btnFullscreen = document.getElementById('btnFullscreen');
+      const toast = document.getElementById('toast');
+
+      // State
+      let isPlaying = true;
+      let elapsedMs = 0;
+      let ambientMs = 0;
+      let lastFrameTime = performance.now();
+      let isDark = false;
+      let soundEnabled = false;
+      let audioCtx = null;
+      let triggeredEvents = new Set();
+
+      // Generate Ambient Floating Particles
+      const particles = [];
+      for (let i = 0; i < 18; i++) {
+        const el = document.createElement('div');
+        el.className = 'particle';
+        const size = 6 + (i % 4) * 4;
+        const x = (i * 113 + 80) % 1840;
+        const y = (i * 197 + 60) % 1000;
+        el.style.width = size + 'px';
+        el.style.height = size + 'px';
+        el.style.left = x + 'px';
+        el.style.top = y + 'px';
+        particlesLayer.appendChild(el);
+        particles.push({ el, speed: 0.4 + (i % 5) * 0.18, phase: i * 1.1 });
+      }
+
+      // =======================================================================
+      // Math & Easing Utilities
+      // =======================================================================
+      const clamp01 = v => Math.max(0, Math.min(1, v));
+      const seg = (t, start, end) => clamp01((t - start) / (end - start));
+      const lerp = (a, b, p) => a + (b - a) * p;
+
+      // Smooth Apple/Linear-style Quintic / Expo Out
+      const easeOutExpo = p => (p >= 1 ? 1 : 1 - Math.pow(2, -10 * p));
+      const easeOutCubic = p => 1 - Math.pow(1 - p, 3);
+      const easeInOutCubic = p => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+      const easeOutBack = p => {
+        const c1 = 1.45;
+        const c3 = c1 + 1;
+        return 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2);
+      };
+
+      // =======================================================================
+      // Subtle Web Audio API Synthesizer (Optional, Muted by Default)
+      // =======================================================================
+      function initAudio() {
+        if (!audioCtx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          if (AudioContext) audioCtx = new AudioContext();
+        }
+        if (audioCtx && audioCtx.state === 'suspended') {
+          audioCtx.resume();
+        }
+      }
+
+      function playTone(type) {
+        if (!soundEnabled || !audioCtx) return;
+        try {
+          const now = audioCtx.currentTime;
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+
+          if (type === 'pop') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(520, now);
+            osc.frequency.exponentialRampToValueAtTime(880, now + 0.08);
+            gain.gain.setValueAtTime(0.06, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+            osc.start(now);
+            osc.stop(now + 0.11);
+          } else if (type === 'whoosh') {
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(160, now);
+            osc.frequency.exponentialRampToValueAtTime(420, now + 0.25);
+            gain.gain.setValueAtTime(0.04, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+            osc.start(now);
+            osc.stop(now + 0.3);
+          } else if (type === 'chime') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(587.33, now); // D5
+            osc.frequency.setValueAtTime(880, now + 0.12); // A5
+            gain.gain.setValueAtTime(0.07, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+            osc.start(now);
+            osc.stop(now + 0.68);
+          }
+        } catch (e) {
+          // Gracefully ignore audio errors
+        }
+      }
+
+      function triggerOnce(key, soundType) {
+        if (isPlaying && !triggeredEvents.has(key)) {
+          triggeredEvents.add(key);
+          playTone(soundType);
+        }
+      }
+
+      // =======================================================================
+      // Responsive 1920x1080 Stage Scaling
+      // =======================================================================
+      function resizeStage() {
+        const rect = stageContainer.getBoundingClientRect();
+        const scale = rect.width / 1920;
+        stage.style.transform = `scale(${scale})`;
+      }
+      window.addEventListener('resize', resizeStage);
+      resizeStage();
+
+      // =======================================================================
+      // Master Frame Renderer (Pure Function of t = elapsedMs, amb = ambientMs)
+      // =======================================================================
+      function renderFrame(t, amb) {
+        // 1. Ambient Background Motion
+        const gridX = Math.sin(amb * 0.00025) * 18;
+        const gridY = Math.cos(amb * 0.0002) * 14;
+        bgGrid.style.transform = `translate3d(${gridX}px, ${gridY}px, 0)`;
+
+        glow1.style.transform = `translate3d(${Math.sin(amb * 0.0004) * 50}px, ${Math.cos(amb * 0.0003) * 40}px, 0)`;
+        glow2.style.transform = `translate3d(${Math.cos(amb * 0.00035) * 60}px, ${Math.sin(amb * 0.00045) * 40}px, 0)`;
+        glow3.style.opacity = (0.55 + Math.sin(amb * 0.0008) * 0.25).toFixed(3);
+
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          const py = Math.sin(amb * 0.0008 * p.speed + p.phase) * 24;
+          const px = Math.cos(amb * 0.0006 * p.speed + p.phase) * 18;
+          p.el.style.transform = `translate3d(${px}px, ${py}px, 0)`;
+          p.el.style.opacity = (0.12 + 0.14 * (0.5 + 0.5 * Math.sin(amb * 0.001 + p.phase))).toFixed(3);
+        }
+
+        // ---------------------------------------------------------------------
+        // SCENE 1 (0ms – 3500ms): 场景痛点与快捷触发
+        // ---------------------------------------------------------------------
+        if (t < 3600) {
+          scene1.style.display = 'flex';
+          const s1Exit = easeInOutCubic(seg(t, 3100, 3500));
+          scene1.style.opacity = (1 - s1Exit).toFixed(3);
+          scene1.style.transform = `scale(${lerp(1, 0.92, s1Exit).toFixed(4)}) translate3d(0, ${lerp(0, -28, s1Exit).toFixed(1)}px, 0)`;
+
+          // Kicker
+          const pKicker = easeOutExpo(seg(t, 50, 750));
+          s1Kicker.style.opacity = pKicker.toFixed(3);
+          s1Kicker.style.transform = `translate3d(0, ${lerp(36, 0, pKicker).toFixed(1)}px, 0)`;
+
+          // Main Title
+          const pTitle = easeOutExpo(seg(t, 350, 1100));
+          s1Title.style.opacity = pTitle.toFixed(3);
+          s1Title.style.transform = `translate3d(0, ${lerp(48, 0, pTitle).toFixed(1)}px, 0)`;
+
+          // 5 Staggered Action Pills & Sequential Cursor Trigger
+          const pillCenters = [148, 380, 626, 868, 1086]; // relative X in s1PillsRow
+          let activeIdx = -1;
+
+          for (let i = 0; i < 5; i++) {
+            const pIn = easeOutBack(seg(t, 850 + i * 110, 1450 + i * 110));
+            const triggerStart = 1600 + i * 260;
+            const triggerEnd = triggerStart + 240;
+            const isTriggered = t >= triggerStart && t < triggerEnd + 180;
+            if (t >= triggerStart && t < triggerStart + 260) activeIdx = i;
+
+            if (t >= triggerStart && t < triggerStart + 60) {
+              triggerOnce('pill_' + i, 'pop');
+            }
+
+            const pressScale = (t >= triggerStart && t < triggerStart + 120)
+              ? lerp(1, 0.94, Math.sin(seg(t, triggerStart, triggerStart + 120) * Math.PI))
+              : 1;
+
+            pills[i].style.opacity = clamp01(pIn * 1.4).toFixed(3);
+            pills[i].style.transform = `translate3d(0, ${lerp(44, 0, pIn).toFixed(1)}px, 0) scale(${(lerp(0.86, 1, pIn) * pressScale).toFixed(4)})`;
+            pills[i].classList.toggle('active', isTriggered);
+
+            // Ripple ring on tap
+            const pRip = seg(t, triggerStart, triggerStart + 420);
+            if (pRip > 0 && pRip < 1) {
+              ripples[i].style.opacity = (1 - easeOutCubic(pRip)).toFixed(3);
+              ripples[i].style.transform = `scale(${lerp(1, 1.24, easeOutCubic(pRip)).toFixed(3)})`;
+            } else {
+              ripples[i].style.opacity = '0';
+            }
+          }
+
+          // Glowing Tap Cursor gliding across pills
+          const pCursorIn = easeOutCubic(seg(t, 1420, 1600));
+          const pCursorOut = easeOutCubic(seg(t, 2900, 3100));
+          const cursorOp = pCursorIn * (1 - pCursorOut);
+          tapCursor.style.opacity = cursorOp.toFixed(3);
+
+          const cursorTrack = clamp01((t - 1600) / (4 * 260));
+          const cx = lerp(pillCenters[0], pillCenters[4], cursorTrack);
+          const cy = 58 + Math.sin(cursorTrack * Math.PI * 4) * 6;
+          tapCursor.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) scale(${activeIdx >= 0 ? 1.12 : 0.9})`;
+        } else {
+          scene1.style.display = 'none';
+        }
+
+        // ---------------------------------------------------------------------
+        // SCENE 2 (3500ms – 8200ms): 局域网直连架构与安全生态
+        // ---------------------------------------------------------------------
+        if (t >= 3400 && t < 8350) {
+          scene2.style.display = 'flex';
+          if (t >= 3500 && t < 3650) triggerOnce('s2_enter', 'whoosh');
+
+          const s2Enter = easeOutExpo(seg(t, 3500, 4100));
+          const s2Exit = easeInOutCubic(seg(t, 7750, 8200));
+          scene2.style.opacity = (s2Enter * (1 - s2Exit)).toFixed(3);
+          scene2.style.transform = `scale(${lerp(1, 1.07, s2Exit).toFixed(4)})`;
+
+          // Left & Right Device Cards
+          const pCards = easeOutExpo(seg(t, 3550, 4350));
+          s2LeftCard.style.opacity = pCards.toFixed(3);
+          s2LeftCard.style.transform = `translate3d(${lerp(-90, 0, pCards).toFixed(1)}px, 0, 0)`;
+
+          s2RightCard.style.opacity = pCards.toFixed(3);
+          s2RightCard.style.transform = `translate3d(${lerp(90, 0, pCards).toFixed(1)}px, 0, 0)`;
+
+          // Center Connection & Animated Pulses
+          const pConn = easeOutCubic(seg(t, 4050, 4650));
+          s2Connection.style.opacity = pConn.toFixed(3);
+          s2Connection.style.transform = `scale(${lerp(0.9, 1, pConn).toFixed(4)})`;
+
+          // Bidirectional data pulses
+          const flow1 = ((t - 4000) % 1300) / 1300;
+          const flow2 = ((t - 4000 + 650) % 1300) / 1300;
+          pulseRight1.setAttribute('cx', lerp(20, 460, clamp01(flow1)).toFixed(1));
+          pulseRight2.setAttribute('cx', lerp(20, 460, clamp01(flow2)).toFixed(1));
+          pulseLeft1.setAttribute('cx', lerp(460, 20, clamp01(flow1)).toFixed(1));
+
+          // Wi-Fi Wave Arcs pulsing sequentially
+          const wifiCycle = ((t - 4000) % 1200) / 1200;
+          wifiArcs.forEach((arc, idx) => {
+            const wave = Math.sin(Math.max(0, Math.min(1, (wifiCycle - idx * 0.16) * 1.8)) * Math.PI);
+            arc.style.opacity = (0.25 + 0.75 * wave).toFixed(3);
+          });
+
+          // Security Protocol Pill + Light Sweep Shimmer
+          const pShield = easeOutBack(seg(t, 4850, 5500));
+          if (t >= 4880 && t < 4960) triggerOnce('s2_shield', 'pop');
+          s2ShieldWrap.style.opacity = clamp01(pShield * 1.3).toFixed(3);
+          s2ShieldWrap.style.transform = `translate3d(0, ${lerp(28, 0, pShield).toFixed(1)}px, 0) scale(${lerp(0.92, 1, pShield).toFixed(4)})`;
+
+          const pShimmer = seg(t, 5450, 6250);
+          shieldShimmer.style.transform = `translate3d(${lerp(0, 340, easeInOutCubic(pShimmer)).toFixed(1)}%, 0, 0) skewX(-24deg)`;
+
+          // Vertical Dashed Line Draw-down
+          const pVLine = easeOutCubic(seg(t, 5600, 6200));
+          s2VLine.style.strokeDashoffset = lerp(76, 0, pVLine).toFixed(1);
+          s2VLine.style.opacity = pVLine > 0 ? '1' : '0';
+
+          // Community Bottom Node
+          const pComm = easeOutExpo(seg(t, 6000, 6700));
+          s2Community.style.opacity = pComm.toFixed(3);
+          s2Community.style.transform = `translate3d(0, ${lerp(36, 0, pComm).toFixed(1)}px, 0)`;
+        } else {
+          scene2.style.display = 'none';
+        }
+
+        // ---------------------------------------------------------------------
+        // SCENE 3 (8200ms – 13000ms+): 品牌主视觉定格
+        // ---------------------------------------------------------------------
+        if (t >= 8100) {
+          scene3.style.display = 'flex';
+          if (t >= 8200 && t < 8350) triggerOnce('s3_chime', 'chime');
+
+          const pTitle = easeOutExpo(seg(t, 8200, 9100));
+          s3Title.style.opacity = pTitle.toFixed(3);
+          s3Title.style.transform = `translate3d(0, ${lerp(56, 0, pTitle).toFixed(1)}px, 0) scale(${lerp(0.94, 1, pTitle).toFixed(4)})`;
+
+          const pSub = easeOutExpo(seg(t, 8500, 9400));
+          s3Sub.style.opacity = pSub.toFixed(3);
+          s3Sub.style.letterSpacing = `${lerp(0.28, 0.04, pSub).toFixed(3)}em`;
+          s3Sub.style.transform = `translate3d(0, ${lerp(24, 0, pSub).toFixed(1)}px, 0)`;
+
+          const pDesc = easeOutCubic(seg(t, 8850, 9600));
+          s3Desc.style.opacity = pDesc.toFixed(3);
+          s3Desc.style.transform = `translate3d(0, ${lerp(20, 0, pDesc).toFixed(1)}px, 0)`;
+
+          // Dark Capsule Banner
+          const pCap = easeOutExpo(seg(t, 9250, 10150));
+          s3Capsule.style.opacity = pCap.toFixed(3);
+          s3Capsule.style.transform = `translate3d(0, ${lerp(42, 0, pCap).toFixed(1)}px, 0)`;
+
+          // Gentle ambient breathing glow on NEW badge
+          const pulseNew = 0.5 + 0.5 * Math.sin(amb * 0.0035);
+          s3NewBadge.style.boxShadow = `0 0 ${lerp(16, 34, pulseNew).toFixed(1)}px rgba(56, 189, 248, ${lerp(0.28, 0.62, pulseNew).toFixed(2)})`;
+
+          // Footer Badges
+          const pFoot = easeOutCubic(seg(t, 9900, 10750));
+          s3Footer.style.opacity = pFoot.toFixed(3);
+          s3Footer.style.transform = `translate3d(0, ${lerp(24, 0, pFoot).toFixed(1)}px, 0)`;
+        } else {
+          scene3.style.display = 'none';
+        }
+
+        // Update UI Scrubber & Scene Indicators
+        scrubber.value = Math.min(DURATION, Math.round(t));
+        timecode.textContent = `${(Math.min(DURATION, t) / 1000).toFixed(1).padStart(4, '0')}s / 13.0s`;
+
+        const currentScene = t < 3500 ? 0 : (t < 8200 ? 1 : 2);
+        sceneButtons.forEach((btn, idx) => {
+          btn.classList.toggle('active', idx === currentScene);
+        });
+      }
+
+      // =======================================================================
+      // Animation Loop
+      // =======================================================================
+      function tick(now) {
+        const dt = Math.min(64, now - lastFrameTime);
+        lastFrameTime = now;
+
+        if (isPlaying) {
+          ambientMs += dt;
+          if (elapsedMs < DURATION) {
+            elapsedMs = Math.min(DURATION, elapsedMs + dt);
+          }
+        }
+
+        renderFrame(elapsedMs, ambientMs);
+        requestAnimationFrame(tick);
+      }
+
+      // =======================================================================
+      // Controls & Keyboard Shortcuts
+      // =======================================================================
+      function updatePlayButton() {
+        if (isPlaying) {
+          txtPlayPause.textContent = '暂停';
+          iconPlayPause.innerHTML = '<rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect>';
+        } else {
+          txtPlayPause.textContent = '播放';
+          iconPlayPause.innerHTML = '<polygon points="6 4 20 12 6 20 6 4"></polygon>';
+        }
+      }
+
+      function togglePlay() {
+        if (!isPlaying && elapsedMs >= DURATION) {
+          replay();
+          return;
+        }
+        isPlaying = !isPlaying;
+        updatePlayButton();
+      }
+
+      function replay() {
+        elapsedMs = 0;
+        triggeredEvents.clear();
+        isPlaying = true;
+        updatePlayButton();
+      }
+
+      function toggleTheme() {
+        isDark = !isDark;
+        document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+        txtTheme.textContent = isDark ? '深邃暗色' : '极简亮色';
+      }
+
+      function toggleSound() {
+        soundEnabled = !soundEnabled;
+        if (soundEnabled) {
+          initAudio();
+          playTone('pop');
+          txtSound.textContent = '音效开';
+          btnSound.classList.add('active-state');
+          iconSound.innerHTML = '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>';
+        } else {
+          txtSound.textContent = '音效关';
+          btnSound.classList.remove('active-state');
+          iconSound.innerHTML = '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line>';
+        }
+      }
+
+      let toastTimer = null;
+      function toggleCleanMode() {
+        const active = document.body.classList.toggle('clean-mode');
+        setTimeout(resizeStage, 320);
+        if (active) {
+          toast.classList.add('show');
+          clearTimeout(toastTimer);
+          toastTimer = setTimeout(() => toast.classList.remove('show'), 2200);
+        } else {
+          toast.classList.remove('show');
+        }
+      }
+
+      function toggleFullscreen() {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        } else {
+          document.exitFullscreen().catch(() => {});
+        }
+      }
+
+      // Bindings
+      btnPlayPause.addEventListener('click', togglePlay);
+      btnReplay.addEventListener('click', replay);
+      btnTheme.addEventListener('click', toggleTheme);
+      btnSound.addEventListener('click', toggleSound);
+      btnClean.addEventListener('click', toggleCleanMode);
+      btnFullscreen.addEventListener('click', toggleFullscreen);
+
+      scrubber.addEventListener('input', e => {
+        elapsedMs = Number(e.target.value);
+        triggeredEvents.clear();
+        renderFrame(elapsedMs, ambientMs);
+      });
+
+      sceneButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+          elapsedMs = Number(btn.dataset.time);
+          triggeredEvents.clear();
+          isPlaying = true;
+          updatePlayButton();
+        });
+      });
+
+      document.addEventListener('keydown', e => {
+        if (e.code === 'Space') {
+          e.preventDefault();
+          togglePlay();
+        } else if (e.key === 'r' || e.key === 'R') {
+          replay();
+        } else if (e.key === 'h' || e.key === 'H') {
+          toggleCleanMode();
+        } else if (e.key === 'f' || e.key === 'F') {
+          toggleFullscreen();
+        }
+      });
+
+      document.addEventListener('fullscreenchange', () => {
+        setTimeout(resizeStage, 100);
+      });
+
+      // Start Engine
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>
