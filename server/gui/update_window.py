@@ -1,7 +1,7 @@
 """更新窗口（非模态 wx.Frame，和配对窗口同一套外观）。
 
 按渠道展示与跳转：
-- GitHub 渠道：正文是最新 release 的更新说明，按钮分别打开 GitHub 最新 release 页面和微软商店页面。
+- GitHub 渠道：正文是最新 release 的更新说明；Windows 另给微软商店入口，Linux 只保留 GitHub。
 - 微软商店渠道：隐藏 GitHub 下载入口（避免误装绿色包造成双实例冲突），主按钮直接拉起本机微软商店客户端。
 
 程序自己不下载、不安装。
@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import webbrowser
 
 import wx
@@ -22,6 +23,8 @@ from version_check import DOWNLOAD_URL, STORE_URL, UpdateCheckResult
 import i18n
 
 logger = logging.getLogger(__name__)
+
+_IS_WINDOWS = sys.platform == "win32"
 
 
 class UpdateWindow(BaseFrame):
@@ -109,11 +112,14 @@ class UpdateWindow(BaseFrame):
             close_btn.Bind(wx.EVT_BUTTON, lambda _event: self.Close())
         else:
             download = AccentButton(panel, i18n.t("前往 GitHub 下载"))
-            store_button = AccentButton(panel, i18n.t("微软商店"), variant="ghost")
-            buttons.Add(download, 0, wx.RIGHT, theme.dp(self, 8))
-            buttons.Add(store_button, 0)
             download.Bind(wx.EVT_BUTTON, lambda _event: self._open(self._download_url))
-            store_button.Bind(wx.EVT_BUTTON, lambda _event: self._open(STORE_URL))
+            if _IS_WINDOWS:
+                store_button = AccentButton(panel, i18n.t("微软商店"), variant="ghost")
+                buttons.Add(download, 0, wx.RIGHT, theme.dp(self, 8))
+                buttons.Add(store_button, 0)
+                store_button.Bind(wx.EVT_BUTTON, lambda _event: self._open(STORE_URL))
+            else:
+                buttons.Add(download, 0)
         root.Add(buttons, 0, wx.EXPAND)
 
         outer = wx.BoxSizer(wx.VERTICAL)

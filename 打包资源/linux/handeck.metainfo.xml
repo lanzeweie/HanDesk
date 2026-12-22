@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lanzeweie.HanDeck</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>HanDeck</name>
+  <summary>局域网手机遥控与自定义指令卡片</summary>
+  <summary xml:lang="en">LAN phone remote control and custom action cards</summary>
+  <description>
+    <p>HanDeck 让同一局域网里的手机控制电脑音量、亮度、媒体播放、剪贴板和自定义指令。</p>
+    <p xml:lang="en">HanDeck lets a phone on the same LAN control volume, brightness, media playback, clipboard, and custom commands on the computer.</p>
+  </description>
+  <launchable type="desktop-id">handeck.desktop</launchable>
+  <provides>
+    <binary>handeck</binary>
+  </provides>
+  <url type="homepage">https://github.com/lanzeweie/HanDesk</url>
+  <developer id="io.github.lanzeweie">
+    <name>涵涵大王</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

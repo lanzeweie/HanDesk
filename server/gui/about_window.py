@@ -1,7 +1,7 @@
 """关于窗口（模态 wx.Dialog）。
 
-托盘右键「关于」打开：应用图标、版本、版权与联系方式（邮箱、QQ 群），底部两个
-徽章分别跳 GitHub 仓库和微软商店页面。所有样式取自 `gui.theme`。
+托盘右键「关于」打开：应用图标、版本、版权与联系方式（邮箱、QQ 群），底部
+GitHub 徽章固定显示；Windows 额外显示微软商店徽章。所有样式取自 `gui.theme`。
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ class AboutDialog(wx.Dialog):
         parent: wx.Window | None,
         version: str,
         *,
-        store_url: str,
+        store_url: str | None = None,
     ) -> None:
         super().__init__(
             parent, title=i18n.t("关于 HanDeck · 涵涵轻控"), style=wx.DEFAULT_DIALOG_STYLE
@@ -80,14 +80,16 @@ class AboutDialog(wx.Dialog):
 
         root.Add(contact, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.TOP, theme.dp(self, 8))
 
+        store_link = str(store_url or "").strip()
         badges = wx.BoxSizer(wx.HORIZONTAL)
         badges.Add(
             LinkBadge(self, "GitHub", _GITHUB_URL),
             0,
-            wx.RIGHT,
-            theme.dp(self, 10),
+            wx.RIGHT if store_link else 0,
+            theme.dp(self, 10) if store_link else 0,
         )
-        badges.Add(LinkBadge(self, i18n.t("微软商店"), store_url), 0)
+        if store_link:
+            badges.Add(LinkBadge(self, i18n.t("微软商店"), store_link), 0)
         root.Add(
             badges,
             0,

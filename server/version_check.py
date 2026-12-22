@@ -5,6 +5,7 @@
   提前弹出无法更新的假提示；连续多次商店 API 异常时才有限度借道 GitHub 探测一次，
   防止用户被永久锁死在旧版本上。
 
+Linux 固定走 GitHub release；Windows 保留 GitHub / Microsoft Store 分派。
 程序自身不下载、不安装：更新窗口只负责跳转 GitHub 页面或拉起微软商店客户端。
 """
 
@@ -13,20 +14,33 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sys
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable
 
-import msix_store
 from config import store
 
 logger = logging.getLogger(__name__)
+
+_IS_WINDOWS = sys.platform == "win32"
+
+CHANNEL_GITHUB = "github"
+CHANNEL_STORE = "store"
+CHANNEL_OFF = "off"
+
+if _IS_WINDOWS:
+    import msix_store
+
+    STORE_PROTOCOL_URL = msix_store.STORE_PROTOCOL_URL
+else:
+    msix_store = None
+    STORE_PROTOCOL_URL = ""
 
 GITHUB_REPO = "lanzeweie/HanDesk"
 RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 DOWNLOAD_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 STORE_URL = "https://apps.microsoft.com/detail/9pc5zqbjrt5w?hl=zh-CN"
-STORE_PROTOCOL_URL = msix_store.STORE_PROTOCOL_URL
 
 STATUS_UP_TO_DATE = "up_to_date"
 STATUS_UPDATE_AVAILABLE = "update_available"
@@ -56,7 +70,7 @@ class UpdateCheckResult:
 
     @property
     def is_store(self) -> bool:
-        return self.channel == msix_store.CHANNEL_STORE
+        return self.channel == CHANNEL_STORE
 
     @property
     def has_update(self) -> bool:
@@ -87,8 +101,8 @@ def is_newer(latest: str, current: str) -> bool:
 def fetch_latest() -> dict[str, Any] | None:
     """取最新 release；失败返回 None。
 
-    urllib 在 Windows 上会读系统代理设置（IE/系统代理），用户开着代理时
-    这条路比自带 HTTP 客户端更省事。
+    urllib 会读取当前系统的代理环境；用户开着代理时这条路比自带 HTTP
+    客户端更省事。
     """
     request = urllib.request.Request(
         RELEASE_API,
@@ -133,6 +147,22 @@ def _bump_store_fail_count() -> tuple[int, str]:
     notified_ver = str(identity.get("store_fallback_ver") or "")
     store.save_identity({"store_fail_count": count})
     return count, notified_ver
+
+
+def _check_github_channel(current_version: str) -> UpdateCheckResult:
+    latest = fetch_latest()
+    if latest is None:
+        return UpdateCheckResult(channel=CHANNEL_GITHUB, status=STATUS_ERROR)
+
+    remote_ver = str(latest.get("version") or "")
+    status = STATUS_UPDATE_AVAILABLE if is_newer(remote_ver, current_version) else STATUS_UP_TO_DATE
+    return UpdateCheckResult(
+        channel=CHANNEL_GITHUB,
+        status=status,
+        version=remote_ver,
+        notes=str(latest.get("notes") or ""),
+        url=str(latest.get("url") or DOWNLOAD_URL),
+    )
 
 
 def _check_store_channel(
@@ -197,11 +227,14 @@ def check_update(
 ) -> UpdateCheckResult:
     """按当前进程分发渠道执行一次更新检查。"""
     current = current_version or store.SERVER_VERSION
-    channel = msix_store.detect_channel()
-    if channel == msix_store.CHANNEL_OFF:
-        return UpdateCheckResult(channel=msix_store.CHANNEL_OFF, status=STATUS_UP_TO_DATE)
+    if not _IS_WINDOWS:
+        return _check_github_channel(current)
 
-    if channel == msix_store.CHANNEL_STORE:
+    channel = msix_store.detect_channel()
+    if channel == CHANNEL_OFF:
+        return UpdateCheckResult(channel=CHANNEL_OFF, status=STATUS_UP_TO_DATE)
+
+    if channel == CHANNEL_STORE:
         return _check_store_channel(
             current,
             allow_fallback_probe=allow_fallback_probe,
@@ -209,21 +242,11 @@ def check_update(
             hwnd=hwnd,
         )
 
-    latest = fetch_latest()
-    if latest is None:
-        return UpdateCheckResult(channel=msix_store.CHANNEL_GITHUB, status=STATUS_ERROR)
-
-    remote_ver = str(latest.get("version") or "")
-    status = STATUS_UPDATE_AVAILABLE if is_newer(remote_ver, current) else STATUS_UP_TO_DATE
-    return UpdateCheckResult(
-        channel=msix_store.CHANNEL_GITHUB,
-        status=status,
-        version=remote_ver,
-        notes=str(latest.get("notes") or ""),
-        url=str(latest.get("url") or DOWNLOAD_URL),
-    )
+    return _check_github_channel(current)
 
 
 def open_store_page() -> bool:
-    """打开微软商店详情页（优先客户端协议，失败回退网页）。"""
+    """打开微软商店详情页；Linux 没有商店协议，返回 False。"""
+    if not _IS_WINDOWS or msix_store is None:
+        return False
     return msix_store.open_store_page(STORE_URL)

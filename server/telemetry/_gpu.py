@@ -19,17 +19,21 @@
   这种没有意义的数字。状态条要回答的是「这张卡现在忙不忙」。
 
 没有显卡、计数器缺失、或不是 Windows——全部安静返回 None，绝不抛到上层。
+Linux 首版固定返回空值，不引入 NVIDIA / AMD 专用 SDK。
 """
 
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes as wt
 import logging
 import re
 import sys
 import threading
 import time
+
+_IS_WINDOWS = sys.platform == "win32"
+if _IS_WINDOWS:
+    import ctypes.wintypes as wt
 
 logger = logging.getLogger(__name__)
 
@@ -51,129 +55,130 @@ _INSTANCE_RE = re.compile(
 )
 
 
-class _CounterValue(ctypes.Structure):
-    """PDH_FMT_COUNTERVALUE。"""
+if _IS_WINDOWS:
+    class _CounterValue(ctypes.Structure):
+        """PDH_FMT_COUNTERVALUE。"""
 
-    _fields_ = [
-        ("status", wt.DWORD),
-        ("value", ctypes.c_double),
-    ]
-
-
-class _CounterValueItem(ctypes.Structure):
-    """PDH_FMT_COUNTERVALUE_ITEM_W：实例名 + 值。"""
-
-    _fields_ = [
-        ("name", wt.LPWSTR),
-        ("value", _CounterValue),
-    ]
+        _fields_ = [
+            ("status", wt.DWORD),
+            ("value", ctypes.c_double),
+        ]
 
 
-class _PdhReader:
-    """一个常开的查询：打开一次，之后每轮只 collect + 读数组。"""
+    class _CounterValueItem(ctypes.Structure):
+        """PDH_FMT_COUNTERVALUE_ITEM_W：实例名 + 值。"""
 
-    def __init__(self, pdh):
-        self._pdh = pdh
-        self._query = ctypes.c_void_p()
-        self._counter = ctypes.c_void_p()
-        self._last_usage: float | None = None
-        self._last_collect = 0.0
-        self._ok = self._open()
+        _fields_ = [
+            ("name", wt.LPWSTR),
+            ("value", _CounterValue),
+        ]
 
-    @property
-    def usable(self) -> bool:
-        return self._ok
 
-    def _open(self) -> bool:
-        try:
-            if self._pdh.PdhOpenQueryW(None, 0, ctypes.byref(self._query)) != 0:
+    class _PdhReader:
+        """一个常开的查询：打开一次，之后每轮只 collect + 读数组。"""
+
+        def __init__(self, pdh):
+            self._pdh = pdh
+            self._query = ctypes.c_void_p()
+            self._counter = ctypes.c_void_p()
+            self._last_usage: float | None = None
+            self._last_collect = 0.0
+            self._ok = self._open()
+
+        @property
+        def usable(self) -> bool:
+            return self._ok
+
+        def _open(self) -> bool:
+            try:
+                if self._pdh.PdhOpenQueryW(None, 0, ctypes.byref(self._query)) != 0:
+                    return False
+                if (
+                    self._pdh.PdhAddEnglishCounterW(
+                        self._query, _COUNTER_PATH, 0, ctypes.byref(self._counter)
+                    )
+                    != 0
+                ):
+                    return False
+            except Exception as exc:  # pragma: no cover - 系统接口异常时兜底
+                logger.debug("打开 GPU 计数器失败: %s", exc)
                 return False
-            if (
-                self._pdh.PdhAddEnglishCounterW(
-                    self._query, _COUNTER_PATH, 0, ctypes.byref(self._counter)
-                )
-                != 0
-            ):
-                return False
-        except Exception as exc:  # pragma: no cover - 系统接口异常时兜底
-            logger.debug("打开 GPU 计数器失败: %s", exc)
-            return False
 
-        # 速率计数器的第一次 collect 只是建基线，还读不出值。
-        self._collect()
-        return True
+            # 速率计数器的第一次 collect 只是建基线，还读不出值。
+            self._collect()
+            return True
 
-    def _collect(self) -> None:
-        try:
-            self._pdh.PdhCollectQueryData(self._query)
-            self._last_collect = time.monotonic()
-        except Exception:
-            pass
+        def _collect(self) -> None:
+            try:
+                self._pdh.PdhCollectQueryData(self._query)
+                self._last_collect = time.monotonic()
+            except Exception:
+                pass
 
-    def read(self) -> float | None:
-        if not self._ok:
-            return None
-        with _LOCK:
-            if time.monotonic() - self._last_collect < _MIN_SAMPLE_SECONDS:
+        def read(self) -> float | None:
+            if not self._ok:
+                return None
+            with _LOCK:
+                if time.monotonic() - self._last_collect < _MIN_SAMPLE_SECONDS:
+                    return self._last_usage
+
+                try:
+                    if self._pdh.PdhCollectQueryData(self._query) != 0:
+                        return self._last_usage
+                    self._last_collect = time.monotonic()
+
+                    # 实例数随时在变（每个进程每个引擎一条），缓冲区不够就重来，
+                    # 三次拿不到就放弃这一轮，不至于把整条状态条拖死。
+                    for _ in range(3):
+                        size = wt.DWORD(0)
+                        count = wt.DWORD(0)
+                        status = self._pdh.PdhGetFormattedCounterArrayW(
+                            self._counter,
+                            _PDH_FMT_DOUBLE,
+                            ctypes.byref(size),
+                            ctypes.byref(count),
+                            None,
+                        )
+                        if status not in (_PDH_MORE_DATA, 0) or not size.value:
+                            break
+                        buffer = ctypes.create_string_buffer(size.value)
+                        status = self._pdh.PdhGetFormattedCounterArrayW(
+                            self._counter,
+                            _PDH_FMT_DOUBLE,
+                            ctypes.byref(size),
+                            ctypes.byref(count),
+                            buffer,
+                        )
+                        if status == 0:
+                            usage = self._aggregate(buffer, count.value)
+                            if usage is not None:
+                                self._last_usage = usage
+                            return self._last_usage
+                except Exception as exc:
+                    logger.debug("读取 GPU 计数器失败: %s", exc)
                 return self._last_usage
 
-            try:
-                if self._pdh.PdhCollectQueryData(self._query) != 0:
-                    return self._last_usage
-                self._last_collect = time.monotonic()
-
-                # 实例数随时在变（每个进程每个引擎一条），缓冲区不够就重来，
-                # 三次拿不到就放弃这一轮，不至于把整条状态条拖死。
-                for _ in range(3):
-                    size = wt.DWORD(0)
-                    count = wt.DWORD(0)
-                    status = self._pdh.PdhGetFormattedCounterArrayW(
-                        self._counter,
-                        _PDH_FMT_DOUBLE,
-                        ctypes.byref(size),
-                        ctypes.byref(count),
-                        None,
-                    )
-                    if status not in (_PDH_MORE_DATA, 0) or not size.value:
-                        break
-                    buffer = ctypes.create_string_buffer(size.value)
-                    status = self._pdh.PdhGetFormattedCounterArrayW(
-                        self._counter,
-                        _PDH_FMT_DOUBLE,
-                        ctypes.byref(size),
-                        ctypes.byref(count),
-                        buffer,
-                    )
-                    if status == 0:
-                        usage = self._aggregate(buffer, count.value)
-                        if usage is not None:
-                            self._last_usage = usage
-                        return self._last_usage
-            except Exception as exc:
-                logger.debug("读取 GPU 计数器失败: %s", exc)
-            return self._last_usage
-
-    @staticmethod
-    def _aggregate(buffer, count: int) -> float | None:
-        items = ctypes.cast(buffer, ctypes.POINTER(_CounterValueItem))
-        engines: dict[tuple[str, str, str, str], float] = {}
-        for index in range(count):
-            item = items[index]
-            if item.value.status not in _PDH_STATUS_VALID:
-                continue
-            match = _INSTANCE_RE.match(item.name or "")
-            if match is None:
-                continue
-            key = (match.group(1), match.group(2), match.group(3), match.group(4))
-            engines[key] = engines.get(key, 0.0) + item.value.value
-        if not engines:
-            return None
-        return min(100.0, max(engines.values()))
+        @staticmethod
+        def _aggregate(buffer, count: int) -> float | None:
+            items = ctypes.cast(buffer, ctypes.POINTER(_CounterValueItem))
+            engines: dict[tuple[str, str, str, str], float] = {}
+            for index in range(count):
+                item = items[index]
+                if item.value.status not in _PDH_STATUS_VALID:
+                    continue
+                match = _INSTANCE_RE.match(item.name or "")
+                if match is None:
+                    continue
+                key = (match.group(1), match.group(2), match.group(3), match.group(4))
+                engines[key] = engines.get(key, 0.0) + item.value.value
+            if not engines:
+                return None
+            return min(100.0, max(engines.values()))
 
 
 def _load() -> _PdhReader | None:
     """加载 pdh.dll 并打开查询。拿不到就返回 None，不报错。"""
-    if not sys.platform.startswith("win"):
+    if not _IS_WINDOWS:
         return None
     try:
         pdh = ctypes.WinDLL("pdh.dll")
@@ -238,6 +243,8 @@ def read() -> tuple[float | None, int | None]:
     温度恒为 None：要温度就得把 23 MB 的厂商驱动 DLL 拉进常驻进程，
     不划算（详见模块头）。前端对 None 的处理是藏掉那一格。
     """
+    if not _IS_WINDOWS:
+        return None, None
     reader = _instance()
     if reader is None:
         return None, None

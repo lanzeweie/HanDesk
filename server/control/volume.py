@@ -1,24 +1,33 @@
-"""主音量控制（Windows Core Audio）。
+"""主音量控制。
 
-pycaw 通过 COM 暴露音频端点，任何进入本模块的工作线程都必须先
-`CoInitialize`，否则 FastAPI 线程池里会抛 `RPC_E_CHANGED_MODE`
-或 `CO_E_NOTINITIALIZED`（见 ARCHITECTURE.md §5.8）。
-
-对外函数全部返回真实生效后的值，调用方（ws_handler / hw_monitor）
-据此下发 HW_STATE_SYNC，避免手机滑块的乐观值与系统状态漂移。
+Windows 走 Core Audio（pycaw / COM）；Linux 按 `wpctl` → `pactl` → `amixer`
+顺序探测，写入后一定回读系统真实值。没有可用后端时 `snapshot()` 返回空字典，
+上层据此隐藏音量控件；其它读取/写入函数明确抛 RuntimeError，不伪造成功。
 """
 
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
 import threading
 import time
-from ctypes import wintypes
 from typing import Iterator
 
+from control import _linux_dbus
+
 logger = logging.getLogger(__name__)
+
+_IS_WINDOWS = sys.platform == "win32"
+_COMMAND_TIMEOUT = 2.0
+
+if _IS_WINDOWS:
+    import ctypes
+    from ctypes import wintypes
 
 _lock = threading.RLock()
 
@@ -109,11 +118,245 @@ def _endpoint_volume():
 
 
 def _clamp(percent: float) -> int:
-    return max(0, min(100, int(round(percent))))
+    return max(0, min(100, int(round(float(percent)))))
+
+
+def _coerce_level(value) -> int:
+    try:
+        return _clamp(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"音量取值非法: {value!r}") from exc
+
+
+# --------------------------------------------------------------------------- #
+# Linux 后端：wpctl → pactl → amixer
+# --------------------------------------------------------------------------- #
+
+
+def _linux_run(args: list[str]) -> subprocess.CompletedProcess[str] | None:
+    env = os.environ.copy()
+    env["LC_ALL"] = "C"
+    try:
+        return subprocess.run(
+            args,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_COMMAND_TIMEOUT,
+            start_new_session=True,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("执行 %s 失败: %s", args[0], exc)
+        return None
+
+
+def _wpctl_state() -> dict | None:
+    result = _linux_run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+    if result is None or result.returncode != 0:
+        return None
+    match = re.search(r"Volume:\s*([0-9]+(?:\.[0-9]+)?)", result.stdout)
+    if match is None:
+        return None
+    return {
+        "volume": _clamp(float(match.group(1)) * 100.0),
+        "muted": "[MUTED]" in result.stdout.upper(),
+    }
+
+
+def _wpctl_set_volume(level: int) -> bool:
+    result = _linux_run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{level}%"])
+    return bool(result is not None and result.returncode == 0)
+
+
+def _wpctl_set_mute(muted: bool) -> bool:
+    result = _linux_run(
+        ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if muted else "0"]
+    )
+    return bool(result is not None and result.returncode == 0)
+
+
+def _pactl_state() -> dict | None:
+    volume_result = _linux_run(["pactl", "get-sink-volume", "@DEFAULT_SINK@"])
+    mute_result = _linux_run(["pactl", "get-sink-mute", "@DEFAULT_SINK@"])
+    if (
+        volume_result is None
+        or volume_result.returncode != 0
+        or mute_result is None
+        or mute_result.returncode != 0
+    ):
+        return None
+    volume_match = re.search(r"(\d+)%", volume_result.stdout)
+    mute_match = re.search(r"Mute:\s*(yes|no)", mute_result.stdout, re.IGNORECASE)
+    if volume_match is None or mute_match is None:
+        return None
+    return {
+        "volume": _clamp(int(volume_match.group(1))),
+        "muted": mute_match.group(1).lower() == "yes",
+    }
+
+
+def _pactl_set_volume(level: int) -> bool:
+    result = _linux_run(
+        ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{level}%"]
+    )
+    return bool(result is not None and result.returncode == 0)
+
+
+def _pactl_set_mute(muted: bool) -> bool:
+    result = _linux_run(
+        ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if muted else "0"]
+    )
+    return bool(result is not None and result.returncode == 0)
+
+
+_AMIXER_CONTROLS = ("Master", "PCM")
+_cached_linux_backend: str | None = None
+_cached_amixer_control: str | None = None
+
+
+def _amixer_read(control: str) -> dict | None:
+    result = _linux_run(["amixer", "get", control])
+    if result is None or result.returncode != 0:
+        return None
+    match = re.search(r"\[(\d+)%\]", result.stdout)
+    if match is None:
+        return None
+    flags = [flag.lower() for flag in re.findall(r"\[(on|off)\]", result.stdout, re.IGNORECASE)]
+    muted = bool(flags) and all(flag == "off" for flag in flags)
+    return {"volume": _clamp(int(match.group(1))), "muted": muted, "_control": control}
+
+
+def _amixer_candidate_controls() -> tuple[str, ...]:
+    if _cached_amixer_control in _AMIXER_CONTROLS:
+        return (_cached_amixer_control,) + tuple(
+            c for c in _AMIXER_CONTROLS if c != _cached_amixer_control
+        )
+    return _AMIXER_CONTROLS
+
+
+def _amixer_state() -> dict | None:
+    global _cached_amixer_control
+    for control in _amixer_candidate_controls():
+        state = _amixer_read(control)
+        if state is not None:
+            _cached_amixer_control = control
+            return {"volume": state["volume"], "muted": state["muted"]}
+    _cached_amixer_control = None
+    return None
+
+
+def _amixer_set(value: str) -> bool:
+    global _cached_amixer_control
+    for control in _amixer_candidate_controls():
+        result = _linux_run(["amixer", "-q", "set", control, value])
+        if result is not None and result.returncode == 0:
+            _cached_amixer_control = control
+            return True
+    _cached_amixer_control = None
+    return False
+
+
+def _amixer_set_volume(level: int) -> bool:
+    return _amixer_set(f"{level}%")
+
+
+def _amixer_set_mute(muted: bool) -> bool:
+    return _amixer_set("mute" if muted else "unmute")
+
+
+def _linux_backends():
+    backends = (
+        ("wpctl", _wpctl_state, _wpctl_set_volume, _wpctl_set_mute),
+        ("pactl", _pactl_state, _pactl_set_volume, _pactl_set_mute),
+        ("amixer", _amixer_state, _amixer_set_volume, _amixer_set_mute),
+    )
+    if _cached_linux_backend is None:
+        return backends
+    preferred = tuple(b for b in backends if b[0] == _cached_linux_backend)
+    others = tuple(b for b in backends if b[0] != _cached_linux_backend)
+    return preferred + others
+
+
+def _linux_state() -> dict | None:
+    global _cached_linux_backend
+    for executable, read_state, _set_volume, _set_mute in _linux_backends():
+        if shutil.which(executable) is None:
+            continue
+        state = read_state()
+        if state is not None:
+            _cached_linux_backend = executable
+            return state
+    _cached_linux_backend = None
+    return None
+
+
+def _linux_require_state() -> dict:
+    state = _linux_state()
+    if state is None:
+        raise RuntimeError("当前系统没有可用的音量控制后端")
+    return state
+
+
+def _linux_set_volume(level: int) -> int:
+    global _cached_linux_backend
+    for executable, read_state, set_volume, _set_mute in _linux_backends():
+        if shutil.which(executable) is None:
+            continue
+        if not set_volume(level):
+            continue
+        readback = read_state()
+        if readback is not None:
+            _cached_linux_backend = executable
+            actual = int(readback["volume"])
+            _linux_dbus.show_volume_osd(actual, bool(readback["muted"]))
+            return actual
+        readback = _linux_state()
+        if readback is None:
+            raise RuntimeError("设置音量后无法回读真实值")
+        actual = int(readback["volume"])
+        _linux_dbus.show_volume_osd(actual, bool(readback["muted"]))
+        return actual
+    _cached_linux_backend = None
+    raise RuntimeError("设置主音量失败：没有可用后端或命令被拒绝")
+
+
+def _linux_set_mute(muted: bool) -> bool:
+    global _cached_linux_backend
+    for executable, read_state, _set_volume, set_mute in _linux_backends():
+        if shutil.which(executable) is None:
+            continue
+        if not set_mute(muted):
+            continue
+        readback = read_state()
+        if readback is not None:
+            _cached_linux_backend = executable
+            actual_muted = bool(readback["muted"])
+            _linux_dbus.show_volume_osd(int(readback["volume"]), actual_muted)
+            return actual_muted
+        readback = _linux_state()
+        if readback is None:
+            raise RuntimeError("设置静音后无法回读真实值")
+        actual_muted = bool(readback["muted"])
+        _linux_dbus.show_volume_osd(int(readback["volume"]), actual_muted)
+        return actual_muted
+    _cached_linux_backend = None
+    raise RuntimeError("设置静音失败：没有可用后端或命令被拒绝")
+
+
+# --------------------------------------------------------------------------- #
+# 对外接口
+# --------------------------------------------------------------------------- #
 
 
 def get_volume() -> int:
     """当前主音量百分比（0-100）。"""
+    if not _IS_WINDOWS:
+        with _lock:
+            return int(_linux_require_state()["volume"])
     with _lock, _com_apartment():
         return _clamp(_endpoint_volume().GetMasterVolumeLevelScalar() * 100)
 
@@ -129,6 +372,10 @@ def set_volume(percent, value=None) -> int:
     OSD 显示目标值，音量一点不多走。
     """
     target = percent if value is None else value
+    if not _IS_WINDOWS:
+        level = _coerce_level(target)
+        with _lock:
+            return _linux_set_volume(level)
     try:
         level = _clamp(float(target))
     except (TypeError, ValueError) as exc:
@@ -161,6 +408,9 @@ def set_volume(percent, value=None) -> int:
 
 
 def get_mute() -> bool:
+    if not _IS_WINDOWS:
+        with _lock:
+            return bool(_linux_require_state()["muted"])
     with _lock, _com_apartment():
         return bool(_endpoint_volume().GetMute())
 
@@ -169,6 +419,9 @@ def set_mute(muted, value=None) -> bool:
     """设置静音状态并返回生效值。`value` 优先，供 action 分发器使用。"""
     target = muted if value is None else value
     flag = bool(target)
+    if not _IS_WINDOWS:
+        with _lock:
+            return _linux_set_mute(flag)
     with _lock, _com_apartment():
         endpoint = _endpoint_volume()
         endpoint.SetMute(flag, None)
@@ -177,6 +430,10 @@ def set_mute(muted, value=None) -> bool:
 
 def toggle_mute() -> bool:
     """切换静音，返回切换后的状态。"""
+    if not _IS_WINDOWS:
+        with _lock:
+            state = _linux_require_state()
+            return _linux_set_mute(not bool(state["muted"]))
     with _lock, _com_apartment():
         endpoint = _endpoint_volume()
         endpoint.SetMute(not bool(endpoint.GetMute()), None)
@@ -185,6 +442,10 @@ def toggle_mute() -> bool:
 
 def snapshot() -> dict:
     """音量 + 静音一并读取，供 HW_STATE_SYNC 使用。"""
+    if not _IS_WINDOWS:
+        with _lock:
+            state = _linux_state()
+        return dict(state) if state is not None else {}
     with _lock, _com_apartment():
         endpoint = _endpoint_volume()
         return {

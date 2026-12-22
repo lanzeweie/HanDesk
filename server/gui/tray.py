@@ -1,18 +1,25 @@
-"""系统托盘（wx.adv.TaskBarIcon）。
+"""系统托盘。
 
 托盘是本进程唯一常驻的可见入口：显示设备名 / 服务地址 / 版本号，
-提供配对、编辑器、开机自启动、退出。图标用内置的 `server/assets/handeck.ico`，
-文件缺失时才退回在内存里手绘。
+提供配对、编辑器、开机自启动、退出。Windows 使用 wx.adv.TaskBarIcon，
+Linux 优先走 StatusNotifierItem（GNOME AppIndicator / KDE 原生托盘），
+没有 SNI watcher 的环境再退回 wxGTK 的 XEmbed 托盘。
 """
 
 from __future__ import annotations
 
-import ctypes
 import logging
 import os
+import shutil
+import subprocess
 import sys
 import threading
 from typing import TYPE_CHECKING, Callable
+
+if sys.platform == "win32":
+    import ctypes
+else:
+    ctypes = None
 
 import wx
 import wx.adv
@@ -21,7 +28,7 @@ import version_check
 from auth import pairing
 from config import store
 from gui import dialogs
-from gui.icons import app_icon
+from gui.icons import app_icon, icon_png
 
 import i18n
 
@@ -29,6 +36,9 @@ if TYPE_CHECKING:  # pragma: no cover
     from main import AppRuntime
 
 logger = logging.getLogger(__name__)
+
+_IS_WINDOWS = sys.platform == "win32"
+_IS_LINUX = sys.platform.startswith("linux")
 
 _ID_PAIR = wx.NewIdRef()
 _ID_EDITOR = wx.NewIdRef()
@@ -45,7 +55,7 @@ _ID_LANG_EN = wx.NewIdRef()
 _ICON_COLOR = wx.Colour(13, 132, 255)
 _ICON_TEXT = wx.Colour(255, 255, 255)
 
-# 启动后 5 秒查一次版本（别抢启动带宽）；有新版本就发一条 Windows 通知。
+# 启动后 5 秒查一次版本（别抢启动带宽）；有新版本就发一条系统通知。
 _UPDATE_FIRST_DELAY = 5.0
 _UPDATE_BALLOON_MSEC = 10000
 _UPDATE_NOTES_LIMIT = 180
@@ -69,7 +79,19 @@ def _release_summary(notes: str | None) -> str:
 
 
 def make_tray_icon(size: int = 32) -> wx.Icon:
-    """托盘图标：内置真实图标，取不到才手绘一个圆角蓝底白 H。"""
+    """XEmbed / Windows 托盘图标：Linux 回退用 16px 源图；Windows 保留多尺寸 .ico。
+
+    wxGTK 的 TaskBarIcon 固定创建 16×16 的 XEmbed 图标窗口；传入 32px 时
+    不是缩小，而是裁掉四周只留下中心区域。Linux 必须传 16px 源图。
+    """
+    if not _IS_WINDOWS:
+        png_path = icon_png(16)
+        if png_path.is_file():
+            image = wx.Image(str(png_path), wx.BITMAP_TYPE_PNG)
+            if image.IsOk():
+                return wx.Icon(wx.Bitmap(image))
+        return _draw_fallback_icon(16)
+
     icon = app_icon()
     if icon is not None:
         return icon
@@ -109,7 +131,7 @@ def _activate_window(window: wx.Window) -> None:
     `Raise()` 只改 z-order、不激活窗口，Windows 会继续把它压在其他前台窗口后面。
     用户右键托盘时进程刚拿到用户输入，这时请求前台是允许的。
     """
-    if sys.platform != "win32":
+    if not _IS_WINDOWS or ctypes is None:
         return
     try:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -127,9 +149,14 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         super().__init__()
         self.runtime = runtime
         self._on_exit = on_exit
+        # wxGTK 的 TaskBarIcon 不是顶层 Frame；GNOME/Wayland 下没有顶层窗口时
+        # MainLoop 会立即返回，表现为刚打印“托盘已就绪”就退出。保留一个不显示的
+        # Frame 只用于撑住事件循环，Linux 不改变 Windows 的托盘生命周期。
+        self._keepalive_frame: wx.Frame | None = None
         self._pair_window: wx.Frame | None = None
         self._update_window: wx.Frame | None = None
         self._about_dialog: wx.Dialog | None = None
+        self._osd_window = None
         # 仅商店渠道按需创建的隐藏宿主窗口：为 WinRT StoreContext 提供合法本进程 HWND。
         self._hidden_owner: wx.Frame | None = None
         # 仅在确认「有可用更新」时缓存，无更新或失败不锁死缓存以便手动重查。
@@ -141,12 +168,23 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         self._balloon_action: str | None = None
         self._last_ip = store.get_local_ipv4()
         self._last_signature: tuple | None = None
+        self._sni = None
+        self._legacy_tray_enabled = _IS_WINDOWS
+        self._shutting_down = False
 
-        self.SetIcon(make_tray_icon(), self._tooltip_text())
+        if not _IS_WINDOWS:
+            self._keepalive_frame = wx.Frame(
+                None, title="HanDeck", style=wx.FRAME_NO_TASKBAR
+            )
+            self._keepalive_frame.Show(False)
+
+        if _IS_WINDOWS:
+            self.SetIcon(make_tray_icon(), self._tooltip_text())
         self.Bind(wx.adv.EVT_TASKBAR_BALLOON_CLICK, self._on_balloon_click)
         # 右键按下就先把窗口提上来：模态窗口会把托盘菜单拦住，
         # 但按下消息仍然到得了这里，用户至少能看到窗口。
-        self.Bind(wx.adv.EVT_TASKBAR_RIGHT_DOWN, self._on_tray_right_down)
+        if _IS_WINDOWS:
+            self.Bind(wx.adv.EVT_TASKBAR_RIGHT_DOWN, self._on_tray_right_down)
 
         # 5 秒巡检：IP 变化或设备名变化都要刷新 tooltip 与菜单。
         self._timer = wx.Timer(self)
@@ -156,6 +194,8 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         threading.Thread(
             target=self._startup_update_check, name="handeck-update-check", daemon=True
         ).start()
+        if _IS_LINUX:
+            self._start_linux_tray()
 
     # ------------------------------------------------------------------ #
     # 托盘基础
@@ -166,6 +206,154 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             f"HanDeck · {store.get_server_name()}\n"
             + i18n.t("服务地址：{addr}", addr=f"{self._last_ip}:{self.runtime.effective_port}")
         )
+
+    def _tray_title(self) -> str:
+        return f"HanDeck · {store.get_server_name()}"
+
+    def _linux_menu_snapshot(self) -> dict:
+        """DBusMenu 的纯数据快照：主线程生成，SNI 后台线程只读。"""
+        current_pref = i18n.preference()
+        return {
+            "id": 0,
+            "children": [
+                {"id": 1, "label": store.get_server_name(), "enabled": False},
+                {
+                    "id": 2,
+                    "label": i18n.t(
+                        "服务地址：{addr}",
+                        addr=f"{self._last_ip}:{self.runtime.effective_port}",
+                    ),
+                    "enabled": False,
+                },
+                {"id": 3, "label": i18n.t("配对新手机"), "command": "pair"},
+                {
+                    "id": 4,
+                    "label": self._version_label(),
+                    "command": "version",
+                },
+                {"id": 5, "type": "separator"},
+                {"id": 6, "label": i18n.t("打开编辑器"), "command": "editor"},
+                {
+                    "id": 7,
+                    "label": i18n.t("打开命令社区"),
+                    "command": "community",
+                },
+                {"id": 8, "label": i18n.t("打开数据目录"), "command": "data_dir"},
+                {"id": 9, "type": "separator"},
+                {
+                    "id": 10,
+                    "label": i18n.t("语言"),
+                    "children": [
+                        {
+                            "id": 11,
+                            "label": i18n.t("跟随系统"),
+                            "toggle_type": "radio",
+                            "toggle_state": int(current_pref == i18n.PREF_SYSTEM),
+                            "command": f"lang:{i18n.PREF_SYSTEM}",
+                        },
+                        {
+                            "id": 12,
+                            "label": "中文",
+                            "toggle_type": "radio",
+                            "toggle_state": int(current_pref == i18n.PREF_ZH),
+                            "command": f"lang:{i18n.PREF_ZH}",
+                        },
+                        {
+                            "id": 13,
+                            "label": "English",
+                            "toggle_type": "radio",
+                            "toggle_state": int(current_pref == i18n.PREF_EN),
+                            "command": f"lang:{i18n.PREF_EN}",
+                        },
+                    ],
+                },
+                {"id": 14, "label": i18n.t("关于"), "command": "about"},
+                {"id": 15, "type": "separator"},
+                {
+                    "id": 16,
+                    "label": i18n.t("开机自启动"),
+                    "toggle_type": "checkmark",
+                    "toggle_state": int(store.is_autostart_enabled()),
+                    "command": "autostart",
+                },
+                {"id": 17, "label": i18n.t("退出 HanDeck"), "command": "exit"},
+            ],
+        }
+
+    def _start_linux_tray(self) -> None:
+        """优先启动 StatusNotifierItem；不可用时由回调退到 XEmbed。"""
+        try:
+            from gui.linux_status_notifier import LinuxStatusNotifier
+
+            sizes = (16, 24, 32, 48, 64, 128)
+            paths = [(size, icon_png(size)) for size in sizes]
+            paths = [(size, path) for size, path in paths if path.is_file()]
+            if not paths:
+                raise FileNotFoundError("没有可用的托盘 PNG 图标")
+            icon_name = str(icon_png(128).resolve()) if icon_png(128).is_file() else ""
+            self._sni = LinuxStatusNotifier(
+                icon_name=icon_name,
+                icon_paths=paths,
+                menu=self._linux_menu_snapshot(),
+                title=self._tray_title(),
+                tooltip=self._tooltip_text(),
+                on_command=lambda command: wx.CallAfter(
+                    self._on_linux_menu_command, command
+                ),
+                on_unavailable=lambda: wx.CallAfter(self._enable_legacy_tray),
+            )
+            self._sni.start()
+        except Exception:
+            logger.exception("Linux SNI 托盘初始化失败，改用 XEmbed 托盘")
+            self._enable_legacy_tray()
+
+    def _enable_legacy_tray(self) -> None:
+        if self._shutting_down or self._legacy_tray_enabled or _IS_WINDOWS:
+            return
+        self._legacy_tray_enabled = True
+        self._sni = None
+        logger.info("Linux 会话不支持 StatusNotifierItem，改用 XEmbed 托盘")
+        try:
+            self.Bind(wx.adv.EVT_TASKBAR_LEFT_UP, self._on_legacy_tray_left_up)
+            self.Bind(wx.adv.EVT_TASKBAR_RIGHT_DOWN, self._on_tray_right_down)
+            self.Bind(wx.adv.EVT_TASKBAR_RIGHT_UP, self._on_legacy_tray_right_up)
+            self.SetIcon(make_tray_icon(), self._tooltip_text())
+        except Exception:
+            logger.exception("XEmbed 托盘回退失败")
+
+    def _refresh_tray_surface(self) -> None:
+        """把最新 tooltip 和菜单状态推给当前托盘后端。"""
+        if self._sni is not None:
+            self._sni.update(
+                menu=self._linux_menu_snapshot(),
+                title=self._tray_title(),
+                tooltip=self._tooltip_text(),
+            )
+        elif self._legacy_tray_enabled:
+            self.SetIcon(make_tray_icon(), self._tooltip_text())
+
+    def _on_linux_menu_command(self, command: str) -> None:
+        if self._shutting_down:
+            return
+        self._surface_windows()
+        if command == "pair":
+            self._on_pair()
+        elif command == "version":
+            self._on_version_click()
+        elif command == "editor":
+            self._on_open_editor(None)
+        elif command == "community":
+            self._on_open_community(None)
+        elif command == "data_dir":
+            self._on_open_data_dir(None)
+        elif command == "about":
+            self._on_about(None)
+        elif command == "autostart":
+            self._set_autostart(not store.is_autostart_enabled())
+        elif command.startswith("lang:"):
+            self._on_set_language(command.split(":", 1)[1])
+        elif command == "exit":
+            self._on_exit()
 
     def _on_tick(self, _event: wx.TimerEvent) -> None:
         try:
@@ -183,7 +371,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             )
             if signature != self._last_signature:
                 self._last_signature = signature
-                self.SetIcon(make_tray_icon(), self._tooltip_text())
+                self._refresh_tray_surface()
         except Exception:
             logger.exception("托盘巡检失败")
 
@@ -265,12 +453,25 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         logger.info("界面语言切换为 %s", i18n.current())
         # 签名清掉，下一次巡检就会按新语言重刷 tooltip 与菜单。
         self._last_signature = None
-        self.SetIcon(make_tray_icon(), self._tooltip_text())
         self._on_tick(None)  # type: ignore[arg-type]
 
     def _on_tray_right_down(self, event: wx.adv.TaskBarIconEvent) -> None:
         self._surface_windows()
         event.Skip()
+
+    def _popup_legacy_menu(self) -> None:
+        self._surface_windows()
+        menu = self.CreatePopupMenu()
+        try:
+            self.PopupMenu(menu)
+        finally:
+            menu.Destroy()
+
+    def _on_legacy_tray_left_up(self, _event: wx.adv.TaskBarIconEvent) -> None:
+        self._popup_legacy_menu()
+
+    def _on_legacy_tray_right_up(self, _event: wx.adv.TaskBarIconEvent) -> None:
+        self._popup_legacy_menu()
 
     def _surface_windows(self) -> None:
         """把已经打开、可能被挡住的窗口提到最前。
@@ -301,6 +502,8 @@ class HanDeckTray(wx.adv.TaskBarIcon):
 
     def _owner_hwnd(self) -> int:
         """为商店渠道按需创建隐藏顶层窗口并返回本进程 HWND（必须在 GUI 线程调用）。"""
+        if not _IS_WINDOWS:
+            return 0
         import msix_store
 
         if msix_store.detect_channel() != msix_store.CHANNEL_STORE:
@@ -502,7 +705,12 @@ class HanDeckTray(wx.adv.TaskBarIcon):
 
     def _visible_top_window(self) -> wx.Window | None:
         top = wx.GetApp().GetTopWindow()
-        if top is None or top is self._hidden_owner or not top.IsShown():
+        if (
+            top is None
+            or top is self._hidden_owner
+            or top is self._keepalive_frame
+            or not top.IsShown()
+        ):
             return None
         return top
 
@@ -563,6 +771,43 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         )
         self._on_tick(None)  # type: ignore[arg-type]
 
+    def _notify_linux(self, title: str, text: str, warning: bool = False) -> None:
+        """Linux 桌面通知交给 notify-send；工具缺失或服务失败只记 debug。"""
+        if shutil.which("notify-send") is None:
+            logger.debug("notify-send 不存在，跳过桌面通知")
+            return
+        env = os.environ.copy()
+        env["LC_ALL"] = "C"
+        safe_title = str(title).replace("\x00", "")
+        safe_text = str(text).replace("\x00", "")
+
+        def _run() -> None:
+            urgency = "critical" if warning else "normal"
+            try:
+                result = subprocess.run(
+                    [
+                        "notify-send",
+                        "--app-name=HanDeck",
+                        f"--urgency={urgency}",
+                        "--",
+                        safe_title,
+                        safe_text,
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.0,
+                    start_new_session=True,
+                    env=env,
+                    check=False,
+                )
+                if result.returncode != 0:
+                    logger.debug("notify-send 返回 %s", result.returncode)
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.debug("Linux 桌面通知失败: %s", exc)
+
+        threading.Thread(target=_run, name="handeck-notify", daemon=True).start()
+
     def _balloon(
         self,
         title: str,
@@ -572,18 +817,13 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         warning: bool = False,
         action: str | None = None,
     ) -> None:
-        """任务栏气泡（Windows 上就是系统通知，同时进通知中心）。
-
-        `ShowBalloon(title, text, msec, flags)` —— 第三个位置参数是毫秒不是图标，
-        flags 用 `wx.ICON_INFORMATION` / `wx.ICON_WARNING`（`wx.adv` 下没有 ICON_*）。
-        `action` 记下点击后要做什么，由 `_on_balloon_click` 消费。
-
-        只有带 action 的气泡才写 `_balloon_action`：普通提示气泡不该把待点击的
-        更新动作清掉，否则点更新通知会没反应。
-        """
+        """任务栏气泡：Windows 走 ShowBalloon，Linux 走 notify-send。"""
         flags = wx.ICON_WARNING if warning else wx.ICON_INFORMATION
         if action is not None:
             self._balloon_action = action
+        if not _IS_WINDOWS:
+            self._notify_linux(title, text, warning=warning)
+            return
         try:
             self.ShowBalloon(title, text, msec, flags)
         except Exception:
@@ -596,11 +836,11 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         更新通知也在抢它，两条一起弹会让点击落到别的动作上。用户点这颗气泡只是
         关掉，真正的入口始终是托盘右键里的勾选项。
         """
-        self._balloon(
-            i18n.t("HanDeck 已在后台运行"),
-            i18n.t("右键托盘图标可以勾选「开机自启动」，下次开机它自己就起来了。"),
-            msec=10000,
-        )
+        if _IS_WINDOWS:
+            hint = i18n.t("右键托盘图标可以勾选「开机自启动」，下次开机它自己就起来了。")
+        else:
+            hint = i18n.t("点击托盘图标可以勾选「开机自启动」，下次开机它自己就起来了。")
+        self._balloon(i18n.t("HanDeck 已在后台运行"), hint, msec=10000)
 
     def _on_pair_failed(self, reason: str) -> None:
         self._balloon(
@@ -642,22 +882,63 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             dialogs.show_error(i18n.t("打不开浏览器，社区地址：{url}", url=url))
 
     def _on_toggle_autostart(self, event: wx.CommandEvent) -> None:
-        enable = bool(event.IsChecked())
+        self._set_autostart(bool(event.IsChecked()))
+
+    def _set_autostart(self, enable: bool) -> None:
         if store.set_autostart(enable):
             self._balloon(
                 "HanDeck",
                 i18n.t("已开启开机自启动") if enable else i18n.t("已关闭开机自启动"),
             )
-        elif store.in_package():
+        elif _IS_WINDOWS and store.in_package():
             # 商店版的自启开关在系统设置里，应用改不动时只能把人指到那儿。
             dialogs.show_error(
                 i18n.t("Windows 没有接受这次改动，请到「设置 → 应用 → 启动」里手动设置。")
             )
-        else:
+        elif _IS_WINDOWS:
             dialogs.show_error(i18n.t("写入注册表失败，可能被安全软件拦截。"))
+        else:
+            dialogs.show_error(
+                i18n.t("写入桌面自启动文件失败，请检查自启动目录的权限。")
+            )
+        self._refresh_tray_surface()
         self._on_tick(None)  # type: ignore[arg-type]
 
+    def _open_data_dir_linux(self) -> None:
+        opened = False
+        executable = shutil.which("xdg-open")
+        if executable is not None:
+            try:
+                result = subprocess.run(
+                    [executable, store.DATA_DIR],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3.0,
+                    start_new_session=True,
+                    check=False,
+                )
+                opened = result.returncode == 0
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.debug("xdg-open 打开数据目录失败: %s", exc)
+        if opened:
+            return
+        logger.info("无法打开数据目录，向用户显示路径: %s", store.DATA_DIR)
+        try:
+            wx.CallAfter(
+                dialogs.show_info, i18n.t("数据目录：{path}", path=store.DATA_DIR)
+            )
+        except Exception:
+            logger.debug("显示数据目录路径失败", exc_info=True)
+
     def _on_open_data_dir(self, _event) -> None:
+        if not _IS_WINDOWS:
+            threading.Thread(
+                target=self._open_data_dir_linux,
+                name="handeck-open-data-dir",
+                daemon=True,
+            ).start()
+            return
         try:
             os.startfile(store.DATA_DIR)  # noqa: S606 - 打开资源管理器
         except OSError:
@@ -665,7 +946,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             dialogs.show_info(i18n.t("数据目录：{path}", path=store.DATA_DIR))
 
     def _on_about(self, _event) -> None:
-        """关于窗口：版本、版权、联系方式和两个可点击徽章。"""
+        """关于窗口：版本、版权、联系方式和平台可用的可点击徽章。"""
         from gui.about_window import AboutDialog
 
         if self._about_dialog is not None:
@@ -679,7 +960,7 @@ class HanDeckTray(wx.adv.TaskBarIcon):
         dialog = AboutDialog(
             self._visible_top_window(),
             store.SERVER_VERSION,
-            store_url=version_check.STORE_URL,
+            store_url=version_check.STORE_URL if _IS_WINDOWS else None,
         )
         self._about_dialog = dialog
         try:
@@ -688,12 +969,38 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             self._about_dialog = None
             dialog.Destroy()
 
+    def show_osd(self, kind: str, value: int, muted: bool = False) -> None:
+        """在 Linux GUI 线程展示音量/亮度浮层 OSD（仅桌面 D-Bus OSD 不可用时调用）。"""
+        if self._shutting_down or _IS_WINDOWS:
+            return
+        try:
+            if self._osd_window is None:
+                from gui.osd_window import LinuxOsdWindow
+
+                self._osd_window = LinuxOsdWindow(self._keepalive_frame)
+            self._osd_window.show_osd(kind, value, muted=muted)
+        except Exception:
+            logger.debug("展示内置 OSD 浮层失败", exc_info=True)
+
     # ------------------------------------------------------------------ #
     # 生命周期
     # ------------------------------------------------------------------ #
 
     def shutdown(self) -> None:
+        self._shutting_down = True
         self._update_stop.set()
+        if self._osd_window is not None:
+            try:
+                self._osd_window.shutdown()
+            except Exception:
+                pass
+            self._osd_window = None
+        if self._sni is not None:
+            try:
+                self._sni.stop()
+            except Exception:
+                logger.debug("停止 StatusNotifierItem 失败", exc_info=True)
+            self._sni = None
         if self._about_dialog is not None:
             try:
                 self._about_dialog.EndModal(wx.ID_CANCEL)
@@ -734,3 +1041,9 @@ class HanDeckTray(wx.adv.TaskBarIcon):
             self.Destroy()
         except Exception:
             pass
+        if self._keepalive_frame is not None:
+            try:
+                self._keepalive_frame.Destroy()
+            except Exception:
+                pass
+            self._keepalive_frame = None

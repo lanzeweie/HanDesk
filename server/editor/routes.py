@@ -80,6 +80,11 @@ async def editor_page(request: Request) -> HTMLResponse:
     # 不会先闪一屏中文。编辑器是纯静态文件，这里只替换一次根标签。
     tag = f'<html lang="{"en" if i18n.is_english() else "zh-CN"}" data-lang="{i18n.current()}">'
     html = html.replace('<html lang="zh-CN">', tag, 1)
+    if not process.is_windows_platform():
+        html = html.replace(
+            'rundll32.exe user32.dll,LockWorkStation',
+            'loginctl lock-session',
+        )
     # 资源 URL 带文件修改时间：改了 app.css / app.js 刷新即生效，
     # 不用让浏览器去赌缓存有没有过期，也不用用户记得硬刷新。
     for name in ("app.css", "app.js", "i18n.js", "icons.js"):
@@ -132,6 +137,9 @@ async def get_state(request: Request) -> dict:
         "version": store.SERVER_VERSION,
         "community_url": store.get_community_url(),
         "lang": i18n.current(),
+        "platform": "windows" if process.is_windows_platform() else "linux",
+        "shells": list(process.supported_shells()),
+        "default_shell": process.default_shell(),
         "items": store.load_orderlist(),
     }
 
@@ -342,13 +350,19 @@ async def _stream_test(command: str, shell: str):
     """边跑边推。停止条件只看「多久没输出」，不看「总共跑了多久」。"""
     run_id = str(int(time.time() * 1000))
     started = time.perf_counter()
+    kwargs: dict[str, object] = {
+        "stdin": asyncio.subprocess.DEVNULL,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+    }
+    if process.is_windows_platform():
+        kwargs["creationflags"] = process.hidden_flags(True)
+    else:
+        kwargs["start_new_session"] = True
     try:
         proc = await asyncio.create_subprocess_exec(
             *process.wrap_command(command, shell),
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            creationflags=process.hidden_flags(True),
+            **kwargs,
         )
     except OSError as exc:
         yield _line(
@@ -422,7 +436,13 @@ async def test_command(request: Request) -> StreamingResponse:
         raise HTTPException(status_code=400, detail=i18n.t("请求内容不是 JSON")) from exc
     body = body if isinstance(body, dict) else {}
     command = str(body.get("command") or "").strip()
-    shell = "powershell" if body.get("shell") == "powershell" else "cmd"
+    raw_shell = str(body.get("shell") or "").strip().lower()
+    shell = process.normalize_shell(raw_shell)
+    if not process.is_windows_platform() and raw_shell and raw_shell != shell:
+        raise HTTPException(
+            status_code=400,
+            detail=i18n.t("本平台不支持该 Shell：{shell}", shell=raw_shell),
+        )
     if not command:
         raise HTTPException(status_code=400, detail=i18n.t("命令是空的"))
     if len(command) > 4000:
