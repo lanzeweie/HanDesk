@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# HanDeck Linux x86_64 打包脚本（Nuitka standalone → portable tar.gz / 可选 RPM / DEB）。
+# HanDeck Linux x86_64 打包脚本（Nuitka standalone → portable tar.gz + RPM + DEB）。
 # 不执行 sudo、不自动安装系统包；缺少构建工具时明确退出对应目标。
 set -Eeuo pipefail
 
@@ -19,9 +19,11 @@ PACKAGES_DIR="$DIST_ROOT/packages"
 DO_CLEAN=0
 VERSION_ARG=""
 SKIP_DEPS=0
+SKIP_NUITKA=0
 NO_PORTABLE=0
-BUILD_RPM=0
-BUILD_DEB=0
+BUILD_RPM=1
+BUILD_DEB=1
+ANY_PARAM=0
 
 info() { printf '\n[INFO] %s\n' "$*"; }
 ok()   { printf '[OK]   %s\n' "$*"; }
@@ -33,17 +35,49 @@ usage() {
     cat <<'USAGE'
 用法: 打包资源/linux-build.sh [选项]
 
+  无参数在终端运行时进入交互式问答（直接回车按默认全量构建）；
+  带任意参数或非交互环境时直接按选项执行。
+
   --clean            清理 Linux 构建目录与 Linux 产物（不碰 Windows 产物），然后继续构建
   --version <ver>    写回 server/config/store.py 的 SERVER_VERSION 后构建
-  --rpm              额外生成 RPM 包（要求本机已有 rpmbuild）
-  --deb              额外生成 DEB 包（要求本机已有 dpkg-deb）
+  --skip-nuitka      跳过 Nuitka 编译，复用已有的 dist/linux-x64/HanDeck 重新组包
   --no-portable      不生成 portable .tar.gz（仍生成展开目录）
+  --no-rpm           不生成 RPM 包
+  --no-deb           不生成 DEB 包
+  --rpm              生成 RPM 包（默认已开启，保留作兼容参数）
+  --deb              生成 DEB 包（默认已开启，保留作兼容参数）
   --skip-deps        跳过 uv 依赖同步与 Nuitka 安装
+  -y, --yes          跳过交互式问答，直接按默认全量配置执行
   -h, --help         显示本帮助
 USAGE
 }
 
+ask_yes_no() {
+    local prompt="$1"
+    local default="${2:-N}"
+    local suffix="[y/N]"
+    local answer=""
+    if [[ "$default" == "Y" ]]; then
+        suffix="[Y/n]"
+    fi
+    read -r -p "  ${prompt} ${suffix} " answer
+    if [[ -z "${answer//[[:space:]]/}" ]]; then
+        [[ "$default" == "Y" ]]
+        return
+    fi
+    [[ "$answer" =~ ^[yY] ]]
+}
+
+format_yn() {
+    if (($1)); then
+        printf '是'
+    else
+        printf '否'
+    fi
+}
+
 while (($#)); do
+    ANY_PARAM=1
     case "$1" in
         --clean)
             DO_CLEAN=1
@@ -62,12 +96,27 @@ while (($#)); do
             BUILD_DEB=1
             shift
             ;;
+        --no-rpm)
+            BUILD_RPM=0
+            shift
+            ;;
+        --no-deb)
+            BUILD_DEB=0
+            shift
+            ;;
+        --skip-nuitka)
+            SKIP_NUITKA=1
+            shift
+            ;;
         --no-portable)
             NO_PORTABLE=1
             shift
             ;;
         --skip-deps)
             SKIP_DEPS=1
+            shift
+            ;;
+        -y|--yes)
             shift
             ;;
         -h|--help)
@@ -83,6 +132,67 @@ done
 
 [[ "$(uname -s)" == "Linux" ]] || die "linux-build.sh 只能在 Linux 上运行"
 [[ "$(uname -m)" == "x86_64" ]] || die "首版仅支持 Linux x86_64，当前架构：$(uname -m)"
+[[ -x "$VENV_PY" ]] || die "找不到仓库虚拟环境 $VENV_PY。请先运行：uv venv --python 3.12 .venv"
+export PATH="$VENV_DIR/bin:$PATH"
+export PYTHONUTF8=1
+export UV_INDEX_URL="${UV_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+
+CURRENT_VERSION="$("$VENV_PY" - "$STORE_PY" <<'PY'
+from pathlib import Path
+import re
+import sys
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+match = re.search(r'(?m)^SERVER_VERSION = "([^"]+)"$', text)
+if not match:
+    raise SystemExit("读不到 SERVER_VERSION")
+print(match.group(1))
+PY
+)"
+[[ "$CURRENT_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "SERVER_VERSION 不是点分数字：$CURRENT_VERSION"
+
+if ((ANY_PARAM == 0)) && [[ -t 0 ]]; then
+    printf '\n  ========================================\n'
+    printf '   HanDeck 构建脚本 (Linux x86_64 / Nuitka)\n'
+    printf '  ========================================\n\n'
+    printf '  请选择构建选项:\n\n'
+
+    if ask_yes_no "清理旧产物（Linux dist）？" N; then DO_CLEAN=1; else DO_CLEAN=0; fi
+    if ask_yes_no "重新编译服务端（Nuitka）？" Y; then SKIP_NUITKA=0; else SKIP_NUITKA=1; fi
+    if ask_yes_no "生成 portable tar.gz？" Y; then NO_PORTABLE=0; else NO_PORTABLE=1; fi
+    if ask_yes_no "生成 RPM 安装包？" Y; then BUILD_RPM=1; else BUILD_RPM=0; fi
+    if ask_yes_no "生成 DEB 安装包？" Y; then BUILD_DEB=1; else BUILD_DEB=0; fi
+
+    printf '\n  当前版本: %s\n' "$CURRENT_VERSION"
+    read -r -p "  输入新版本号（会写回 store.py 再编译），直接回车保持不变: " VERSION_INPUT
+    VERSION_INPUT="${VERSION_INPUT//[[:space:]]/}"
+    if [[ -n "$VERSION_INPUT" ]]; then
+        [[ "$VERSION_INPUT" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "版本号格式不合法：$VERSION_INPUT（只接受点分数字，例如 3.0.8）"
+        VERSION_ARG="$VERSION_INPUT"
+    fi
+
+    printf '\n  ┌─────────────────────────────────────┐\n'
+    printf '  │  构建配置                           │\n'
+    printf '  ├─────────────────────────────────────┤\n'
+    printf '  │  清理旧产物:  %-4s                  │\n' "$(format_yn "$DO_CLEAN")"
+    printf '  │  编译服务端:  %-4s                  │\n' "$(format_yn "$((1 - SKIP_NUITKA))")"
+    printf '  │  portable:    %-4s                  │\n' "$(format_yn "$((1 - NO_PORTABLE))")"
+    printf '  │  RPM 安装包:  %-4s                  │\n' "$(format_yn "$BUILD_RPM")"
+    printf '  │  DEB 安装包:  %-4s                  │\n' "$(format_yn "$BUILD_DEB")"
+    printf '  │  版本号:      %-18s    │\n' "${VERSION_ARG:-$CURRENT_VERSION}"
+    printf '  └─────────────────────────────────────┘\n\n'
+
+    if ! ask_yes_no "确认开始构建？" Y; then
+        printf '  已取消\n'
+        exit 0
+    fi
+fi
+
+if ((DO_CLEAN && SKIP_NUITKA)); then
+    die "--clean 与 --skip-nuitka 不能同时使用"
+fi
+if ((SKIP_NUITKA)) && [[ -n "$VERSION_ARG" ]]; then
+    die "--skip-nuitka 下不允许修改版本号（版本号会编译进二进制，请开启 Nuitka 编译后再改版本）"
+fi
 
 if ((DO_CLEAN)); then
     info "清理 Linux 构建目录与 Linux 产物（保留 Windows 产物）"
@@ -101,11 +211,7 @@ if ((DO_CLEAN)); then
     fi
 fi
 
-[[ -x "$VENV_PY" ]] || die "找不到仓库虚拟环境 $VENV_PY。请先运行：uv venv --python 3.12 .venv"
-export PATH="$VENV_DIR/bin:$PATH"
-export PYTHONUTF8=1
-
-if [[ -n "$VERSION_ARG" ]]; then
+if [[ -n "$VERSION_ARG" ]] && [[ "$VERSION_ARG" != "$CURRENT_VERSION" ]]; then
     [[ "$VERSION_ARG" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "--version 只接受点分数字版本号（例如 3.0.8）"
     "$VENV_PY" - "$STORE_PY" "$VERSION_ARG" <<'PY'
 from pathlib import Path
@@ -126,22 +232,14 @@ if count != 1:
 path.write_text(updated, encoding="utf-8")
 PY
     ok "已写回 SERVER_VERSION=$VERSION_ARG"
+    VERSION="$VERSION_ARG"
+else
+    VERSION="$CURRENT_VERSION"
 fi
 
-VERSION="$("$VENV_PY" - "$STORE_PY" <<'PY'
-from pathlib import Path
-import re
-import sys
-text = Path(sys.argv[1]).read_text(encoding="utf-8")
-match = re.search(r'(?m)^SERVER_VERSION = "([^"]+)"$', text)
-if not match:
-    raise SystemExit("读不到 SERVER_VERSION")
-print(match.group(1))
-PY
-)"
-[[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "SERVER_VERSION 不是点分数字：$VERSION"
-
-if ((SKIP_DEPS == 0)); then
+if ((SKIP_NUITKA)); then
+    info "按 --skip-nuitka 跳过 Python 依赖同步与 Nuitka 检查"
+elif ((SKIP_DEPS == 0)); then
     command -v uv >/dev/null 2>&1 || die "缺少 uv，无法同步 Python 依赖"
     info "同步 Python 依赖（uv）"
     uv pip install --python "$VENV_PY" -r "$SERVER_DIR/requirements.txt"
@@ -150,107 +248,120 @@ else
     info "跳过 Python 依赖同步"
 fi
 
-command -v patchelf >/dev/null 2>&1 || die \
-    "缺少 patchelf。请先自行安装（例如：uv pip install --python .venv/bin/python patchelf，或使用发行版包管理器）；脚本不会自动安装工具。"
-"$VENV_PY" -m nuitka --version >/dev/null 2>&1 || die "当前 .venv 里没有可用的 Nuitka 模块"
+if ((SKIP_NUITKA == 0)); then
+    command -v patchelf >/dev/null 2>&1 || die \
+        "缺少 patchelf。请先自行安装（例如：uv pip install --python .venv/bin/python patchelf，或使用发行版包管理器）；脚本不会自动安装工具。"
+    "$VENV_PY" -m nuitka --version >/dev/null 2>&1 || die "当前 .venv 里没有可用的 Nuitka 模块"
+fi
 
 if ((BUILD_RPM)); then
     command -v rpmbuild >/dev/null 2>&1 || {
         printf '%s\n' \
-            '缺少 rpmbuild，无法生成 --rpm。脚本不会自动安装系统包。可复制命令示例：' \
+            '缺少 rpmbuild，无法生成 RPM。脚本不会自动安装系统包。可复制命令示例：' \
             '  Fedora/RHEL: sudo dnf install rpm-build' \
-            '  Debian/Ubuntu: sudo apt-get install rpm' >&2
+            '  Debian/Ubuntu: sudo apt-get install rpm' \
+            '  或跳过 RPM: ./linux-build.sh --no-rpm' >&2
         exit 1
     }
 fi
 if ((BUILD_DEB)); then
     command -v dpkg-deb >/dev/null 2>&1 || {
         printf '%s\n' \
-            '缺少 dpkg-deb，无法生成 --deb。脚本不会自动安装系统包。可复制命令示例：' \
+            '缺少 dpkg-deb，无法生成 DEB。脚本不会自动安装系统包。可复制命令示例：' \
             '  Debian/Ubuntu: sudo apt-get install dpkg-dev' \
-            '  Fedora/RHEL: sudo dnf install dpkg' >&2
+            '  Fedora/RHEL: sudo dnf install dpkg' \
+            '  或跳过 DEB: ./linux-build.sh --no-deb' >&2
         exit 1
     }
 fi
 
-mkdir -p "$NUITKA_OUT" "$PACKAGES_DIR" "$STAGE_ROOT"
-info "Nuitka standalone 编译 HanDeck $VERSION（Linux x86_64）"
-(
-    cd "$SERVER_DIR"
-    "$VENV_PY" -m nuitka \
-        --standalone \
-        --assume-yes-for-downloads \
-        --remove-output \
-        --output-dir="$NUITKA_OUT" \
-        --output-filename=HanDeck \
-        --include-data-dir=assets=assets \
-        --include-data-dir=editor/static=editor/static \
-        --include-module=wx.adv \
-        --include-module=uvicorn.logging \
-        --include-module=uvicorn.loops.asyncio \
-        --include-module=uvicorn.loops.auto \
-        --include-module=uvicorn.loops.uvloop \
-        --include-module=uvicorn.protocols.http.auto \
-        --include-module=uvicorn.protocols.http.h11_impl \
-        --include-module=uvicorn.protocols.http.httptools_impl \
-        --include-module=uvicorn.protocols.websockets.auto \
-        --include-module=uvicorn.protocols.websockets.websockets_sansio_impl \
-        --include-module=uvicorn.lifespan.on \
-        --include-module=pynput.keyboard._xorg \
-        --include-module=pynput.mouse._xorg \
-        --include-module=watchdog.observers.inotify \
-        --nofollow-import-to=winsdk \
-        --nofollow-import-to=pycaw \
-        --nofollow-import-to=comtypes \
-        --nofollow-import-to=pythoncom \
-        --nofollow-import-to=pywintypes \
-        --nofollow-import-to=plyer \
-        --nofollow-import-to=plyer.platforms.win \
-        --nofollow-import-to=pynput.keyboard._win32 \
-        --nofollow-import-to=pynput.mouse._win32 \
-        --nofollow-import-to=pynput.keyboard._uinput \
-        --nofollow-import-to=pynput._util.uinput \
-        --nofollow-import-to=winreg \
-        --nofollow-import-to=msvcrt \
-        --nofollow-import-to=ctypes.wintypes \
-        --nofollow-import-to=msix_store \
-        --nofollow-import-to=screen_brightness_control \
-        --nofollow-import-to=evdev \
-        --nofollow-import-to=watchdog.observers.fsevents \
-        --nofollow-import-to=watchdog.observers.kqueue \
-        --nofollow-import-to=watchdog.observers.read_directory_changes \
-        --nofollow-import-to=tkinter \
-        --nofollow-import-to=matplotlib \
-        --nofollow-import-to=pandas \
-        --nofollow-import-to=scipy \
-        --nofollow-import-to=IPython \
-        --nofollow-import-to=pytest \
-        --nofollow-import-to=numpy \
-        --nofollow-import-to=yaml \
-        --nofollow-import-to=uvicorn.supervisors.watchfilesreload \
-        --python-flag=no_docstrings,no_asserts \
-        --noinclude-pytest-mode=nofollow \
-        --noinclude-unittest-mode=nofollow \
-        --noinclude-IPython-mode=nofollow \
-        main.py
-)
+mkdir -p "$LINUX_BUILD_ROOT" "$PACKAGES_DIR" "$STAGE_ROOT"
+if ((SKIP_NUITKA)); then
+    info "跳过 Nuitka 编译，复用已有展开目录：$STAGE_DIR"
+    [[ -d "$STAGE_DIR" ]] || die "找不到已有展开目录 $STAGE_DIR，请去掉 --skip-nuitka 先完整编译一次"
+else
+    mkdir -p "$NUITKA_OUT"
+    info "Nuitka standalone 编译 HanDeck $VERSION（Linux x86_64）"
+    (
+        cd "$SERVER_DIR"
+        "$VENV_PY" -m nuitka \
+            --standalone \
+            --assume-yes-for-downloads \
+            --remove-output \
+            --output-dir="$NUITKA_OUT" \
+            --output-filename=HanDeck \
+            --include-data-dir=assets=assets \
+            --include-data-dir=editor/static=editor/static \
+            --include-module=wx.adv \
+            --include-module=uvicorn.logging \
+            --include-module=uvicorn.loops.asyncio \
+            --include-module=uvicorn.loops.auto \
+            --include-module=uvicorn.loops.uvloop \
+            --include-module=uvicorn.protocols.http.auto \
+            --include-module=uvicorn.protocols.http.h11_impl \
+            --include-module=uvicorn.protocols.http.httptools_impl \
+            --include-module=uvicorn.protocols.websockets.auto \
+            --include-module=uvicorn.protocols.websockets.websockets_sansio_impl \
+            --include-module=uvicorn.lifespan.on \
+            --include-module=pynput.keyboard._xorg \
+            --include-module=pynput.mouse._xorg \
+            --include-module=watchdog.observers.inotify \
+            --nofollow-import-to=winsdk \
+            --nofollow-import-to=pycaw \
+            --nofollow-import-to=comtypes \
+            --nofollow-import-to=pythoncom \
+            --nofollow-import-to=pywintypes \
+            --nofollow-import-to=plyer \
+            --nofollow-import-to=plyer.platforms.win \
+            --nofollow-import-to=pynput.keyboard._win32 \
+            --nofollow-import-to=pynput.mouse._win32 \
+            --nofollow-import-to=pynput.keyboard._uinput \
+            --nofollow-import-to=pynput._util.uinput \
+            --nofollow-import-to=winreg \
+            --nofollow-import-to=msvcrt \
+            --nofollow-import-to=ctypes.wintypes \
+            --nofollow-import-to=msix_store \
+            --nofollow-import-to=screen_brightness_control \
+            --nofollow-import-to=evdev \
+            --nofollow-import-to=watchdog.observers.fsevents \
+            --nofollow-import-to=watchdog.observers.kqueue \
+            --nofollow-import-to=watchdog.observers.read_directory_changes \
+            --nofollow-import-to=tkinter \
+            --nofollow-import-to=matplotlib \
+            --nofollow-import-to=pandas \
+            --nofollow-import-to=scipy \
+            --nofollow-import-to=IPython \
+            --nofollow-import-to=pytest \
+            --nofollow-import-to=numpy \
+            --nofollow-import-to=yaml \
+            --nofollow-import-to=uvicorn.supervisors.watchfilesreload \
+            --python-flag=no_docstrings,no_asserts \
+            --noinclude-pytest-mode=nofollow \
+            --noinclude-unittest-mode=nofollow \
+            --noinclude-IPython-mode=nofollow \
+            main.py
+    )
 
-mapfile -t built_dists < <(
-    find "$NUITKA_OUT" -mindepth 1 -maxdepth 1 -type d -name '*.dist' \
-        -printf '%T@ %p\n' | sort -nr | cut -d' ' -f2-
-)
-((${#built_dists[@]} > 0)) || die "Nuitka 没有产出 .dist 目录"
-BUILT_DIST="${built_dists[0]}"
-[[ -f "$BUILT_DIST/HanDeck" ]] || die "Nuitka 产物缺少可执行文件：$BUILT_DIST/HanDeck"
+    mapfile -t built_dists < <(
+        find "$NUITKA_OUT" -mindepth 1 -maxdepth 1 -type d -name '*.dist' \
+            -printf '%T@ %p\n' | sort -nr | cut -d' ' -f2-
+    )
+    ((${#built_dists[@]} > 0)) || die "Nuitka 没有产出 .dist 目录"
+    BUILT_DIST="${built_dists[0]}"
+    [[ -f "$BUILT_DIST/HanDeck" ]] || die "Nuitka 产物缺少可执行文件：$BUILT_DIST/HanDeck"
 
-info "整理统一展开目录：$STAGE_DIR"
-rm -rf -- "$STAGE_DIR"
-mkdir -p "$STAGE_DIR"
-cp -a "$BUILT_DIST/." "$STAGE_DIR/"
-rm -rf -- "$BUILT_DIST"
-if [[ -f "$ROOT/README.md" ]]; then
-    cp -a "$ROOT/README.md" "$STAGE_DIR/README.md"
+    info "整理统一展开目录：$STAGE_DIR"
+    rm -rf -- "$STAGE_DIR"
+    mkdir -p "$STAGE_DIR"
+    cp -a "$BUILT_DIST/." "$STAGE_DIR/"
+    rm -rf -- "$BUILT_DIST"
 fi
+
+for doc in README.md ARCHITECTURE.md; do
+    if [[ -f "$ROOT/$doc" ]]; then
+        cp -a "$ROOT/$doc" "$STAGE_DIR/$doc"
+    fi
+done
 
 [[ -x "$STAGE_DIR/HanDeck" ]] || die "整理后缺少可执行文件 $STAGE_DIR/HanDeck"
 [[ -f "$STAGE_DIR/assets/handeck-512.png" ]] || die "standalone 目录缺少 assets/handeck-512.png"
@@ -428,19 +539,28 @@ import sys
 spec_path, version, install_root = sys.argv[1:4]
 spec = f"""%global debug_package %{{nil}}
 %global __os_install_post %{{nil}}
+%global source_date_epoch_from_changelog 0
 
 Name: handeck
 Version: {version}
 Release: 1
-Summary: HanDeck LAN remote control server
+Summary: Lightweight LAN phone remote control and custom command cards
+Summary(zh_CN): 涵涵轻控 — 局域网手机遥控与自定义指令卡片
 License: LicenseRef-proprietary
 URL: https://github.com/lanzeweie/HanDesk
 BuildArch: x86_64
 AutoReqProv: no
 
 %description
-HanDeck is a LAN remote-control server for the HanDeck phone client.
-Optional system tools are detected at runtime.
+HanDeck is a lightweight LAN remote for your computer. A phone on the same
+network controls volume, brightness, media playback, keyboard/mouse, trackpad,
+and clipboard, plus custom command cards configured in the built-in Web editor.
+Optional Linux system tools are detected at runtime.
+
+%description -l zh_CN
+涵涵轻控（HanDeck）是一个轻巧的局域网遥控服务端。同一局域网下的手机可调节
+电脑音量与亮度、控制媒体播放、使用触控板与键鼠、同步剪贴板，并通过内置 Web
+可视化编辑器扩展自定义指令卡片。Linux 下按需检测系统工具，无强绑定依赖。
 
 %prep
 
@@ -511,9 +631,12 @@ Architecture: amd64
 Maintainer: 涵涵大王 <lanzeweie@foxmail.com>
 Installed-Size: ${installed_size}
 Homepage: https://github.com/lanzeweie/HanDesk
-Description: HanDeck LAN remote control server
- HanDeck lets a phone on the same LAN control the computer.
- Optional system tools are detected at runtime.
+Description: Lightweight LAN phone remote control and custom command cards
+ HanDeck is a lightweight LAN remote for your computer. A phone on the same
+ network controls volume, brightness, media playback, keyboard/mouse, trackpad,
+ and clipboard, plus custom command cards configured in the built-in Web editor.
+ .
+ Optional Linux system tools are detected at runtime.
 DEBCONTROL
     (
         cd "$deb_root"

@@ -12,7 +12,7 @@
 | 脚本 | 产物 | 前置 |
 | --- | --- | --- |
 | `windows-build.ps1` | `dist\win-x64\HanDeck\`（绿色包目录）<br>`HanDeck-<ver>-win-x64-portable.zip`<br>`HanDeck-<ver>-win-x64-setup.exe` | uv、`.venv`、Nuitka 2.0+、C 编译器（MSVC 或 MinGW64）、Inno Setup 6 |
-| `linux-build.sh` | `dist/linux-x64/HanDeck/`（Nuitka standalone）<br>`HanDeck-<ver>-linux-x64-portable.tar.gz`<br>可选 `.rpm` / `.deb` | Linux x86_64、uv、`.venv`、gcc/make、Nuitka、patchelf；RPM/DEB 另需 `rpmbuild` / `dpkg-deb` |
+| `linux-build.sh` | `dist/linux-x64/HanDeck/`（Nuitka standalone）<br>`HanDeck-<ver>-linux-x64-portable.tar.gz`<br>`HanDeck-<ver>-linux-x64.rpm`<br>`HanDeck-<ver>-linux-x64.deb` | Linux x86_64、uv、`.venv`、gcc/make、Nuitka、patchelf、`rpmbuild`、`dpkg-deb`（可用 `--no-rpm` / `--no-deb` 跳过） |
 | `MSIX\build-msix.ps1` | `HanDeck-<ver>-win-x64.msix`（+ 测试证书 `.cer`） | 先跑 `windows-build.ps1 -NoInstaller`；Windows SDK 的 makeappx / makepri / signtool |
 | `android-build.ps1` | `HanDeck-<ver>-<abi>-release.apk` | `G:\SDK` 那套：JDK17 / Android SDK+NDK / Rust / tauri CLI |
 
@@ -120,13 +120,15 @@ cd 打包资源
 
 ```bash
 cd 打包资源
-./linux-build.sh                         # 默认：Nuitka standalone + 展开目录 + portable tar.gz
+./linux-build.sh                         # 无参数在终端运行：进入交互式问答（默认全量）
+./linux-build.sh -y                      # 跳过问答，直接全量打包（展开目录 + portable + RPM + DEB）
 ./linux-build.sh --clean                 # 只清 Linux 构建目录/Linux 产物，不碰 Windows 产物
 ./linux-build.sh --version 3.0.8         # 写回 store.py 的 SERVER_VERSION 后再编译
+./linux-build.sh --skip-nuitka           # 复用 dist/linux-x64/HanDeck 重新组包（不重编 Nuitka）
 ./linux-build.sh --skip-deps             # 复用已装好的 .venv，不联网同步依赖
-./linux-build.sh --no-portable           # 只生成 dist/linux-x64/HanDeck
-./linux-build.sh --rpm                   # 额外生成 RPM（本机需有 rpmbuild）
-./linux-build.sh --deb                   # 额外生成 DEB（本机需有 dpkg-deb）
+./linux-build.sh --no-portable           # 不生成 portable .tar.gz
+./linux-build.sh --no-rpm                # 不生成 RPM
+./linux-build.sh --no-deb                # 不生成 DEB
 ```
 
 流程：架构检查 → `.venv` / `uv` 依赖 → 工具检查 → 版本号 → Nuitka `--standalone` →
@@ -155,8 +157,8 @@ Linux Nuitka 关键参数：
 打包资源/dist/linux-x64/HanDeck/                          # 唯一展开目录
 打包资源/dist/linux-x64/GLIBC-max.txt                     # 最高 GLIBC 符号版本事实记录
 打包资源/dist/packages/HanDeck-<ver>-linux-x64-portable.tar.gz
-打包资源/dist/packages/HanDeck-<ver>-linux-x64.rpm        # 仅 --rpm
-打包资源/dist/packages/HanDeck-<ver>-linux-x64.deb        # 仅 --deb
+打包资源/dist/packages/HanDeck-<ver>-linux-x64.rpm        # 默认产出（可用 --no-rpm 跳过）
+打包资源/dist/packages/HanDeck-<ver>-linux-x64.deb        # 默认产出（可用 --no-deb 跳过）
 ```
 
 Linux 安装布局（RPM / DEB 共用）：

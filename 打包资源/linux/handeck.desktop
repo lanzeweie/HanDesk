@@ -1,7 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=HanDeck
-Comment=HanDeck LAN remote control server
+Name[zh_CN]=涵涵轻控
+GenericName=LAN Remote Control Server
+GenericName[zh_CN]=局域网遥控服务端
+Comment=Lightweight LAN phone remote control and custom command cards
+Comment[zh_CN]=把复杂的命令变成一个快捷入口，局域网手机遥控电脑
 Exec=/usr/bin/handeck
 Icon=HanDeck
 Terminal=false

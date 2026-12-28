@@ -213,6 +213,12 @@ class _DBusMenu(ServiceInterface):
     def LayoutUpdated(self, revision: int, parent: int) -> "ui":
         return [revision, parent]
 
+    @signal()
+    def ItemsPropertiesUpdated(
+        self, updated_props: list[Any], removed_props: list[Any]
+    ) -> "a(ia{sv})a(ias)":
+        return [updated_props, removed_props]
+
 
 class LinuxStatusNotifier:
     """在独立线程里维护 SNI + DBusMenu 服务；不阻塞 wx 主循环。"""
@@ -286,14 +292,26 @@ class LinuxStatusNotifier:
             if tooltip is not None:
                 self._tooltip = tooltip
             changed_menu = False
+            updated_props: list[Any] = []
             if menu is not None:
                 root = _normalize_node(menu)
                 if root != self._root:
+                    old_by_id = self._by_id
                     self._root = root
                     self._by_id = {}
                     self._index_nodes(root)
                     self._revision += 1
                     changed_menu = True
+                    for item_id, node in self._by_id.items():
+                        if item_id == 0:
+                            continue
+                        old_node = old_by_id.get(item_id)
+                        if old_node is None:
+                            continue
+                        new_props = self._properties_for(node, [])
+                        old_props = self._properties_for(old_node, [])
+                        if new_props != old_props:
+                            updated_props.append([item_id, new_props])
             revision = self._revision
             changed_props: dict[str, Any] = {}
             if changed_title:
@@ -310,6 +328,7 @@ class LinuxStatusNotifier:
                 self._emit_updates,
                 changed_menu,
                 revision,
+                updated_props,
                 changed_title,
                 changed_tooltip,
                 changed_props,
@@ -408,6 +427,7 @@ class LinuxStatusNotifier:
         self,
         changed_menu: bool,
         revision: int,
+        updated_props: list[Any],
         changed_title: bool,
         changed_tooltip: bool,
         changed_props: dict[str, Any],
@@ -421,32 +441,30 @@ class LinuxStatusNotifier:
                 self._sni.NewTitle()
             if changed_tooltip:
                 self._sni.NewToolTip()
+            if updated_props:
+                self._menu_iface.ItemsPropertiesUpdated(updated_props, [])
             if changed_menu:
                 self._menu_iface.LayoutUpdated(revision, 0)
         except Exception:
             logger.debug("发送托盘更新信号失败", exc_info=True)
 
     def _properties_for(
-        self, node: dict[str, Any], names: list[str], *, for_layout: bool
+        self, node: dict[str, Any], names: list[str]
     ) -> dict[str, Variant]:
         item_type = node.get("type", "standard")
         props: dict[str, Variant] = {}
-        if for_layout:
-            if item_type != "standard":
-                props["type"] = Variant("s", item_type)
-            if node.get("children"):
-                props["children-display"] = Variant("s", "submenu")
-        else:
+        if int(node.get("id", 0)) != 0:
             props["label"] = Variant("s", str(node.get("label", "")))
             props["enabled"] = Variant("b", bool(node.get("enabled", True)))
             props["visible"] = Variant("b", bool(node.get("visible", True)))
+        if item_type != "standard":
             props["type"] = Variant("s", item_type)
-            if node.get("children"):
-                props["children-display"] = Variant("s", "submenu")
-            toggle_type = node.get("toggle_type")
-            if toggle_type:
-                props["toggle-type"] = Variant("s", str(toggle_type))
-                props["toggle-state"] = Variant("i", int(node.get("toggle_state") or 0))
+        if node.get("children"):
+            props["children-display"] = Variant("s", "submenu")
+        toggle_type = node.get("toggle_type")
+        if toggle_type:
+            props["toggle-type"] = Variant("s", str(toggle_type))
+            props["toggle-state"] = Variant("i", int(node.get("toggle_state") or 0))
         if names:
             props = {key: value for key, value in props.items() if key in names}
         return props
@@ -465,7 +483,7 @@ class LinuxStatusNotifier:
                 children.append(Variant("(ia{sv}av)", child_layout))
         return [
             int(node["id"]),
-            self._properties_for(node, property_names, for_layout=True),
+            self._properties_for(node, property_names),
             children,
         ]
 
@@ -493,9 +511,7 @@ class LinuxStatusNotifier:
                 result.append(
                     [
                         int(item_id),
-                        self._properties_for(
-                            node, list(property_names), for_layout=False
-                        ),
+                        self._properties_for(node, list(property_names)),
                     ]
                 )
             return result
@@ -505,7 +521,7 @@ class LinuxStatusNotifier:
             node = self._by_id.get(int(item_id))
             if node is None:
                 return Variant("s", "")
-            props = self._properties_for(node, [], for_layout=False)
+            props = self._properties_for(node, [])
             return props.get(name, Variant("s", ""))
 
     def _dispatch_item(self, item_id: int) -> None:
