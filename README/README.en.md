@@ -11,6 +11,7 @@
   <a href="../README.md"><img src="https://img.shields.io/badge/README-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0D84FF" alt="简体中文"></a>
   <a href="https://github.com/lanzeweie/HanDesk"><img src="https://img.shields.io/badge/GitHub-Host-181717?logo=github&logoColor=white" alt="GitHub Host"></a>
   <a href="https://github.com/lanzeweie/HanDesk-client"><img src="https://img.shields.io/badge/GitHub-Android%20Client-181717?logo=github&logoColor=white" alt="GitHub Android Client"></a>
+  <a href="https://github.com/lanzeweie/HanDesk/releases"><img src="https://img.shields.io/badge/Linux-x86__64%20(.tar.gz%20%7C%20.rpm%20%7C%20.deb)-FCC624?logo=linux&logoColor=black" alt="Linux x86_64 Releases"></a>
   <br>
   <a href="https://apps.microsoft.com/detail/9pc5zqbjrt5w"><picture><source media="(prefers-color-scheme: dark)" srcset="https://get.microsoft.com/images/en-us%20light.svg"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft Store" height="32"></picture></a>
 </p>

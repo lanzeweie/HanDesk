@@ -16,6 +16,7 @@
 <p align="center">
   <a href="https://github.com/lanzeweie/HanDesk"><img src="https://img.shields.io/badge/GitHub-%E6%9C%8D%E5%8A%A1%E7%AB%AF-181717?logo=github&logoColor=white" alt="GitHub 服务端"></a>
   <a href="https://github.com/lanzeweie/HanDesk-client"><img src="https://img.shields.io/badge/GitHub-Android%20%E5%AE%A2%E6%88%B7%E7%AB%AF-181717?logo=github&logoColor=white" alt="GitHub Android 客户端"></a>
+  <a href="https://github.com/lanzeweie/HanDesk/releases"><img src="https://img.shields.io/badge/Linux-x86__64%20(.tar.gz%20%7C%20.rpm%20%7C%20.deb)-FCC624?logo=linux&logoColor=black" alt="Linux x86_64 下载"></a>
   <a href="README/README.en.md"><img src="https://img.shields.io/badge/README-English-0D84FF" alt="English README"></a>
   <br>
   <a href="https://apps.microsoft.com/detail/9pc5zqbjrt5w"><picture><source media="(prefers-color-scheme: dark)" srcset="https://get.microsoft.com/images/zh-cn%20light.svg"><img src="https://get.microsoft.com/images/zh-cn%20dark.svg" alt="从 Microsoft Store 获取" height="32"></picture></a>
