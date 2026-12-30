@@ -1,7 +1,8 @@
 """用户数据目录的持久化层。
 
-数据放在 `%LOCALAPPDATA%\\HanDeck`，与安装目录分开：程序装在 Program Files 时
-安装目录不可写，放那里会导致配置存不下来。管理三份 JSON：`id.json`（本机标识与端口）、
+Windows 数据放在 `%LOCALAPPDATA%\\HanDeck`，Linux 按 XDG 放在
+`$XDG_DATA_HOME/HanDeck`（默认 `~/.local/share/HanDeck`），与安装目录分开，
+避免程序安装目录不可写时配置存不下来。管理三份 JSON：`id.json`（本机标识与端口）、
 `devices.json`（已配对设备白名单）、`orderlist.json`（指令白名单）。所有写操作走
 「同目录临时文件 + os.replace」原子替换，避免 watchdog 与编辑器并发读到半截 JSON。
 另有一份只读的 `community.json`（可选）：想换指令社区地址时手写 `{"url": "..."}` 放进去。
@@ -39,9 +40,15 @@ if FROZEN:
 else:
     BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+_IS_WINDOWS = sys.platform == "win32"
+_IS_LINUX = sys.platform.startswith("linux")
+
 
 def _user_data_dir() -> str:
-    """数据目录落在用户目录，不跟着安装目录走——装在 Program Files 时那里不可写。"""
+    """数据目录落在用户目录，不跟着安装目录走。"""
+    if _IS_LINUX:
+        root = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+        return os.path.join(os.path.expanduser(root), "HanDeck")
     root = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
     if not root:
         # 读不到 shell 文件夹变量时退回用户主目录，仍然不碰安装目录。
@@ -66,6 +73,14 @@ DEFAULT_COMMUNITY_URL = "https://zephyr8568.github.io/handeck-commands-hub/"
 
 _AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _AUTOSTART_NAME = "HanDeck"
+
+
+def _linux_config_home() -> str:
+    return os.path.expanduser(os.environ.get("XDG_CONFIG_HOME") or "~/.config")
+
+
+def _linux_autostart_path() -> str:
+    return os.path.join(_linux_config_home(), "autostart", "handeck.desktop")
 
 # MSIX 版的 TaskId，与 打包资源/MSIX/AppxManifest.xml 的 StartupTask 一致。
 _STARTUP_TASK_ID = "HanDeckStartup"
@@ -94,7 +109,7 @@ _VIRTUAL_ADAPTER_HINTS = (
 
 # 首次启动（或 orderlist.json 损坏）时写进手机的默认卡片：新装用户开箱就有锁屏、
 # 睡眠、关机三张卡可用，不是一页空白。之后用户怎么删改都归编辑器管，这里不再插手。
-DEFAULT_ORDERLIST: list[dict[str, Any]] = [
+_WINDOWS_DEFAULT_ORDERLIST: list[dict[str, Any]] = [
     {
         "action_id": "sys_lock_screen",
         "title": "一键锁屏",
@@ -144,6 +159,61 @@ DEFAULT_ORDERLIST: list[dict[str, Any]] = [
         "_receipt": False,
     },
 ]
+
+_LINUX_DEFAULT_ORDERLIST: list[dict[str, Any]] = [
+    {
+        "action_id": "sys_lock_screen",
+        "title": "一键锁屏",
+        "subtitle": "离开座位快速锁定",
+        "icon": "lock",
+        "accent": "blue",
+        "type": "button",
+        "span": 1,
+        "require_confirm": True,
+        "confirm_msg": "确定要执行「一键锁屏」吗？",
+        "_exec": "loginctl lock-session",
+        "_shell": "sh",
+        "_wait": False,
+        "_hidden": True,
+        "_receipt": False,
+    },
+    {
+        "action_id": "sys_sleep",
+        "title": "电脑睡眠",
+        "subtitle": "低功耗挂起快速唤醒",
+        "icon": "moon",
+        "accent": "red",
+        "type": "button",
+        "span": 1,
+        "require_confirm": True,
+        "confirm_msg": "确定要让电脑进入睡眠状态吗？",
+        "_exec": "systemctl suspend",
+        "_shell": "sh",
+        "_wait": False,
+        "_hidden": True,
+        "_receipt": False,
+    },
+    {
+        "action_id": "sys_shutdown",
+        "title": "安全关机",
+        "subtitle": "关闭远程主机电源",
+        "icon": "power",
+        "accent": "red",
+        "type": "button",
+        "span": 1,
+        "require_confirm": True,
+        "confirm_msg": "确定要关闭电脑吗？请确保重要文档已保存。",
+        "_exec": "systemctl poweroff",
+        "_shell": "sh",
+        "_wait": True,
+        "_hidden": True,
+        "_receipt": False,
+    },
+]
+
+DEFAULT_ORDERLIST: list[dict[str, Any]] = (
+    _WINDOWS_DEFAULT_ORDERLIST if _IS_WINDOWS else _LINUX_DEFAULT_ORDERLIST
+)
 
 _locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
@@ -472,6 +542,9 @@ def _normalize_order_item(item: Any) -> dict[str, Any] | None:
         return None
     normalized = dict(item)
     normalized["action_id"] = action_id
+    if _IS_LINUX:
+        shell_kind = str(item.get("_shell") or "").strip().lower()
+        normalized["_shell"] = shell_kind if shell_kind in ("sh", "bash") else "sh"
     normalized["title"] = str(item.get("title") or action_id)[:_TITLE_MAX]
     normalized["subtitle"] = str(item.get("subtitle") or "")[:_SUBTITLE_MAX]
     # icon 会进手机端的 HTML 属性或 img src，只放行内置图标名和安全的 http(s) 链接。
@@ -595,8 +668,49 @@ def _launch_command() -> str:
     return f'"{sys.executable}" "{entry}"'
 
 
+def _linux_autostart_argv() -> list[str]:
+    if FROZEN:
+        return [sys.executable]
+    return [sys.executable, os.path.join(BASE_DIR, "main.py")]
+
+
+def _desktop_exec_arg(value: str) -> str:
+    """按 freedesktop Desktop Entry 规范对 Exec 引号参数做双层转义。"""
+    # 第一层（Exec 字段码与双引号转义）：% -> %%，再转义引号内特殊字符 \ " ` $
+    exec_quoted = (
+        value.replace("%", "%%")
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("`", "\\`")
+        .replace("$", "\\$")
+    )
+    # 第二层（Desktop Entry 字符串值转义）：反斜杠与控制字符再转义一次
+    entry_escaped = (
+        exec_quoted.replace("\\", "\\\\")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+    return f'"{entry_escaped}"'
+
+
+def _linux_autostart_content() -> str:
+    exec_line = " ".join(_desktop_exec_arg(part) for part in _linux_autostart_argv())
+    return (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=HanDeck\n"
+        f"Exec={exec_line}\n"
+        "Icon=HanDeck\n"
+        "Terminal=false\n"
+        "X-GNOME-Autostart-enabled=true\n"
+    )
+
+
 def in_package() -> bool:
     """当前进程是否跑在 MSIX 包身份里（商店版 / 侧载版）。"""
+    if not _IS_WINDOWS:
+        return False
     import msix_store
 
     return msix_store.has_package_identity()
@@ -629,6 +743,21 @@ def is_autostart_enabled() -> bool:
     照样返回成功，但开机时系统读不到那份副本，所以包身份下只认清单声明的
     StartupTask，其余形态（源码 / 绿色包 / 安装包）才读 Run 键。
     """
+    if _IS_LINUX:
+        path = _linux_autostart_path()
+        try:
+            with open(path, "r", encoding="utf-8-sig") as fp:
+                lines = [line.strip() for line in fp]
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            logger.warning("读取 Linux 自启动文件失败: %s", exc)
+            return False
+        disabled = any(
+            line in ("Hidden=true", "X-GNOME-Autostart-enabled=false") for line in lines
+        )
+        return not disabled
+
     if in_package():
         try:
             return int(_package_startup_task().state) in _STARTUP_ENABLED_STATES
@@ -651,6 +780,41 @@ def is_autostart_enabled() -> bool:
 
 def set_autostart(enable: bool) -> bool:
     """开关开机自启。返回 False 表示系统没有真正接受这次改动。"""
+    if _IS_LINUX:
+        path = _linux_autostart_path()
+        if not enable:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.error("删除 Linux 自启动文件失败: %s", exc)
+                return False
+            return not os.path.exists(path)
+
+        tmp_path = None
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(
+                dir=os.path.dirname(path), prefix=".handeck-autostart-", suffix=".tmp"
+            )
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fp:
+                fp.write(_linux_autostart_content())
+                fp.flush()
+                os.fsync(fp.fileno())
+            os.replace(tmp_path, path)
+            tmp_path = None
+            return True
+        except OSError as exc:
+            logger.error("写入 Linux 自启动文件失败: %s", exc)
+            return False
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
     if in_package():
         try:
             task = _package_startup_task()
@@ -687,16 +851,61 @@ def set_autostart(enable: bool) -> bool:
         return False
 
 
+_MIGRATABLE_FILES = ("id.json", "devices.json", "orderlist.json", "community.json")
+
+
 def _migrate_legacy_data() -> None:
-    """老版本数据在程序目录下：搬一次到用户目录，之后老目录不再使用。"""
-    if os.path.exists(DATA_DIR) or not os.path.isdir(LEGACY_DATA_DIR):
+    """迁移老数据目录；仅首次初始化时执行一次，已有目标文件绝不覆盖。"""
+    if _IS_WINDOWS:
+        # Windows 继续沿用整目录迁移：目标目录已经存在时不碰里面的任何文件。
+        if os.path.exists(DATA_DIR) or not os.path.isdir(LEGACY_DATA_DIR):
+            return
+        try:
+            shutil.copytree(LEGACY_DATA_DIR, DATA_DIR)
+            logger.info("已把数据目录从 %s 迁移到 %s", LEGACY_DATA_DIR, DATA_DIR)
+        except OSError as exc:
+            # 搬不动就当没有老数据：后续按首次启动生成默认配置，不阻塞启动。
+            logger.warning("迁移旧数据目录失败: %s", exc)
         return
-    try:
-        shutil.copytree(LEGACY_DATA_DIR, DATA_DIR)
-        logger.info("已把数据目录从 %s 迁移到 %s", LEGACY_DATA_DIR, DATA_DIR)
-    except OSError as exc:
-        # 搬不动就当没有老数据：后续按首次启动生成默认配置，不阻塞启动。
-        logger.warning("迁移旧数据目录失败: %s", exc)
+
+    # 目标数据目录已初始化过（任一核心配置已落盘）就不再迁移，避免重启复活已删文件。
+    if any(os.path.exists(path) for path in (ID_PATH, DEVICES_PATH, ORDERLIST_PATH)):
+        return
+
+    # Linux 旧版可能把数据放在程序目录的 data/ 或 ~/.handeck；仅迁移白名单内的配置数据。
+    target_real = os.path.realpath(DATA_DIR)
+    candidates = [os.path.join(os.path.expanduser("~"), ".handeck"), LEGACY_DATA_DIR]
+    seen_sources: set[str] = set()
+    copied = 0
+    for source in candidates:
+        if not os.path.isdir(source):
+            continue
+        source_real = os.path.realpath(source)
+        if source_real in seen_sources:
+            continue
+        try:
+            common = os.path.commonpath([source_real, target_real])
+        except ValueError:
+            common = ""
+        if common in (source_real, target_real):
+            continue
+        seen_sources.add(source_real)
+
+        for name in _MIGRATABLE_FILES:
+            src_path = os.path.join(source_real, name)
+            if not os.path.isfile(src_path):
+                continue
+            dst_path = os.path.join(DATA_DIR, name)
+            if os.path.exists(dst_path) or os.path.realpath(src_path) == os.path.realpath(dst_path):
+                continue
+            try:
+                os.makedirs(DATA_DIR, exist_ok=True)
+                shutil.copy2(src_path, dst_path)
+                copied += 1
+            except OSError as exc:
+                logger.warning("迁移旧数据文件失败（%s）: %s", src_path, exc)
+    if copied:
+        logger.info("已迁移 %s 个旧数据文件到 %s", copied, DATA_DIR)
 
 
 def _backup_broken_file(path: str) -> None:

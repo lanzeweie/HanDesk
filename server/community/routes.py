@@ -32,6 +32,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from config import store
+from control import process
 
 import i18n
 import netguard
@@ -62,7 +63,7 @@ _ACCENT_HEX_RE = re.compile(r"#[0-9a-f]{6}")
 
 # 这类命令在手机上点一下就会真的执行，拦不住误触的代价太高，默认要一次确认。
 # 只做最简单的子串判断：宁可多一次点击，也不要少一次。
-_RISKY_TOKENS = (
+_RISKY_TOKENS_WINDOWS = (
     "shutdown",
     "restart-computer",
     "stop-computer",
@@ -76,6 +77,49 @@ _RISKY_TOKENS = (
     "rmdir /s",
     "remove-item -recurse",
     "remove-item -force",
+)
+_RISKY_PATTERNS_LINUX = (
+    # 提权命令：sudo / pkexec / doas / su（su 仅在命令位置匹配，避免误伤路径或单词）
+    re.compile(r"\b(?:sudo|pkexec|doas)\b", re.IGNORECASE),
+    re.compile(r"(?:^|[;&|(\s])(?:/(?:usr/)?bin/)?su(?=$|[;&|)\s])"),
+    # 破坏性删除：rm -rf / -fr / -r -f / -f / --recursive / --force 及 shred / srm
+    re.compile(
+        r"\brm\b[^;&|\n]*(?:\s-[a-zA-Z]*[rRf][a-zA-Z]*\b|\s--(?:recursive|force)\b)"
+    ),
+    re.compile(r"\b(?:shred|srm)\b", re.IGNORECASE),
+    # 格式化 / 分区 / 块设备覆盖
+    re.compile(r"\bmkfs(?:\.[a-z0-9_+-]+)?\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:wipefs|fdisk|sfdisk|cfdisk|gdisk|parted|blkdiscard|cryptsetup|lvremove|vgremove|pvremove)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bdd\b[^;&|\n]*(?:\bof=|\s+)", re.IGNORECASE),
+    re.compile(r">\s*/dev/(?:sd|hd|vd|nvme|mmcblk|loop|mapper)\S*", re.IGNORECASE),
+    # 电源与运行级别变更
+    re.compile(r"\b(?:reboot|poweroff|halt|shutdown)\b", re.IGNORECASE),
+    re.compile(
+        r"\bsystemctl\s+(?:poweroff|reboot|halt|kexec|rescue|emergency|isolate)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:init|telinit)\s+[06]\b", re.IGNORECASE),
+    # 强制终止进程：kill / pkill / killall 的 -9 / -KILL / -SIGKILL / -s KILL 等变体
+    re.compile(
+        r"\b(?:kill|pkill|killall)\b[^;&|\n]*(?:\s-(?:9|(?:sig)?kill)\b|\s(?:-s\s+|--signal(?:=|\s+))(?:9|(?:sig)?kill)\b)",
+        re.IGNORECASE,
+    ),
+    # 递归权限/属主修改与防火墙清空
+    re.compile(
+        r"\b(?:chmod|chown)\b[^;&|\n]*(?:\s-[a-zA-Z]*R[a-zA-Z]*\b|\s--recursive\b)"
+    ),
+    re.compile(
+        r"\b(?:iptables|nft|ufw)\b[^;&|\n]*\b(?:flush|reset|disable)\b",
+        re.IGNORECASE,
+    ),
+    # 远程脚本直接管道进 shell（含绝对路径与 env 包装）
+    re.compile(
+        r"\b(?:curl|wget)\b[^;\n]*\|\s*(?:(?:/[^\s;&|]+/)?env\s+)?(?:/[^\s;&|]+/)?(?:ba|da|z|k|a)?sh\b",
+        re.IGNORECASE,
+    ),
 )
 
 _LOCAL_ONLY = "指令社区只能连本机"
@@ -178,8 +222,10 @@ def _text(value: object) -> str:
 
 
 def _needs_confirm(command: str) -> bool:
-    lowered = " ".join(command.split()).lower()
-    return any(token in lowered for token in _RISKY_TOKENS)
+    if process.is_windows_platform():
+        lowered = " ".join(command.split()).lower()
+        return any(token in lowered for token in _RISKY_TOKENS_WINDOWS)
+    return any(pattern.search(command) for pattern in _RISKY_PATTERNS_LINUX)
 
 
 def _flag(value: object, default: bool = False) -> bool:
@@ -287,9 +333,15 @@ async def import_command(request: Request) -> JSONResponse:
     if len(command) > _COMMAND_LIMIT:
         return _fail(headers, "命令太长，拆成一条脚本更稳")
 
-    # 手机连的是这台 Windows：别的系统的命令导进来只会是一条点了就失败的卡片。
-    if _text(payload.get("os")).lower() != "windows":
-        return _fail(headers, "这条指令不是给 Windows 的，本机跑不了")
+    # 手机连的是当前这台电脑：别的系统的命令导进来只会是一条点了就失败的卡片。
+    expected_os = "windows" if process.is_windows_platform() else "linux"
+    if _text(payload.get("os")).lower() != expected_os:
+        message = (
+            "这条指令不是给 Windows 的，本机跑不了"
+            if process.is_windows_platform()
+            else "这条指令不是给 Linux 的，本机跑不了"
+        )
+        return _fail(headers, message)
 
     card = _parse_card(payload.get("card"))
     if card["type"] == "toggle":
@@ -306,7 +358,16 @@ async def import_command(request: Request) -> JSONResponse:
     subtitle = description.splitlines()[0][:_SUBTITLE_LIMIT] if description else ""
 
     action_id = f"hub_{raw_id}"
-    shell_kind = "powershell" if _text(payload.get("env")).lower() == "powershell" else "cmd"
+    raw_env = _text(payload.get("env")).lower()
+    if process.is_windows_platform():
+        shell_kind = "powershell" if raw_env == "powershell" else "cmd"
+    else:
+        if not raw_env:
+            shell_kind = process.default_shell()
+        elif process.is_supported_shell(raw_env):
+            shell_kind = process.normalize_shell(raw_env)
+        else:
+            return _fail(headers, "Linux 首版只支持 sh 或 bash")
 
     # 危险命令宁可多一次点击：按钮卡由服务端补一次确认；开关和滑块在手机端
     # 本来就不弹确认，只能在电脑这边的导入确认窗里把话说明白。
@@ -346,7 +407,7 @@ async def import_command(request: Request) -> JSONResponse:
 
     approval = {
         "title": title,
-        "shell": "PowerShell" if shell_kind == "powershell" else "cmd",
+        "shell": "PowerShell" if shell_kind == "powershell" else shell_kind,
         "shell_kind": shell_kind,
         "author": _text(payload.get("author_name")),
         "command": command,

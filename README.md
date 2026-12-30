@@ -76,9 +76,9 @@
 | 卡片宽度 | 半宽（两张并排）/ 整行 |
 | 图标库 | 内置 72 个图标，按系统、媒体、工具、娱乐、网络、其他分组 |
 | 卡片配色 | 内置六种预设色，也支持自定义 HEX 色值 |
-| 运行环境 | cmd / PowerShell |
+| 运行环境 | Windows：cmd / PowerShell；Linux：sh / bash |
 | 运行方式 | 启动即走（拉起程序即结束）/ 等待完成（等待执行并返回退出码） |
-| 终端窗口 | 隐藏 / 显示 |
+| 终端窗口 | Windows：隐藏 / 显示；Linux 不显示无意义的控制台窗口项 |
 | 显示回执 | 开 / 关（开启后，命令输出会实时回传到手机端） |
 | 安全确认 | 开 / 关（开启后可自定义二次确认的提示文案） |
 
@@ -151,7 +151,9 @@
 
 在微软商店搜索「涵涵轻控」（[点击前往商店页](https://apps.microsoft.com/detail/9pc5zqbjrt5w)），或直接从 [GitHub Releases](https://github.com/lanzeweie/HanDesk/releases/latest) 下载安装包。
 
-安装完成后，托盘图标会出现在右下角。程序不会往安装目录写入任何运行数据，所有配置与日志均存放在 `%LOCALAPPDATA%\HanDeck`。
+Linux x86_64 可从同一 Release 获取 portable `.tar.gz`（可选 RPM / DEB）。桌面会话下启动托盘，无图形会话或联调时使用 `--headless`。Linux 数据按 XDG 存放在 `$XDG_DATA_HOME/HanDeck`（默认 `~/.local/share/HanDeck`），自启动文件为 `$XDG_CONFIG_HOME/autostart/handeck.desktop`。
+
+Windows 安装完成后，托盘图标会出现在右下角。程序不会往安装目录写入任何运行数据，所有配置与日志均存放在 `%LOCALAPPDATA%\HanDeck`。
 
 ### 2. 配对手机
 
@@ -176,9 +178,11 @@
 
 **服务端**
 
-- Windows 10 / 11（受控端目前仅支持 Windows）。
+- Windows 10 / 11，或 Linux x86_64 桌面会话 / `--headless`。
 - 源码运行需要 Python 3.12 及 [uv](https://docs.astral.sh/uv/)。
-- 音量、亮度、媒体信息与系统托盘分别依赖 `pycaw`、`screen-brightness-control`、`winsdk` 与 `wxPython`。
+- Windows 的音量、亮度、媒体信息与托盘分别依赖 `pycaw`、`screen-brightness-control`、`winsdk` 与 `wxPython`；这些 Windows 专属模块不会进入 Linux 包。
+- Linux 按运行时能力探测：音量 `wpctl` → `pactl` → `amixer`，亮度 `brightnessctl` → `ddcutil`，媒体 `playerctl`，剪贴板 `wl-copy` → `xclip` → `xsel` → `pyperclip`，通知 `notify-send`，打开目录 `xdg-open`。缺工具时对应控件降级或隐藏，不影响主服务启动。
+- Linux 的 X11 与 Wayland 权限边界不同：Wayland 合成器可能拒绝全局键鼠注入，托盘是否显示也取决于桌面环境；首版 GPU 遥测固定为空，媒体封面固定为 `None`。
 
 **Android 客户端**
 
@@ -189,19 +193,29 @@
 
 ### 启动服务端
 
+Windows：
+
 ```powershell
 uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe -r server\requirements.txt
 .\.venv\Scripts\python.exe server\main.py
 ```
 
+Linux：
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r server/requirements.txt
+.venv/bin/python server/main.py
+```
+
 托盘运行在主线程，uvicorn（默认端口 5202）、mDNS 广播与 watchdog 文件监听则在后台线程依次启动。如果端口被占用，托盘会给出明确提示，不会静默失败。
 
-如果只想联调协议、不需要托盘界面，可以使用无头模式：
+如果只想联调协议或使用无桌面环境，可以使用无头模式（Windows 把解释器路径换成 `.venv\Scripts\python.exe`）：
 
-```powershell
-.\.venv\Scripts\python.exe server\main.py --headless --port 5299
-.\.venv\Scripts\python.exe server\main.py --headless --port 5299 --pair qr   # 临时改端口只有扫码能用，直接打印扫码链接
+```bash
+.venv/bin/python server/main.py --headless --port 5299
+.venv/bin/python server/main.py --headless --port 5299 --pair qr   # 临时改端口只有扫码能用，直接打印扫码链接
 ```
 
 ### 调试手机端界面
@@ -227,7 +241,8 @@ uv pip install --python .venv\Scripts\python.exe -r server\requirements.txt
 
 - **IP 填写**：请填写以太网或 Wi-Fi 的真实局域网地址（`192.168.x.x`），不要误填 VPN 虚拟网卡的地址。
 - **端口冲突**：如果旧版本仍在后台运行，会占用 5202 端口。请先彻底退出旧版；`--port` 只用于临时排障，**非常不建议修改端口**——手机端口令配对固定连 5202，改完只剩扫码可用，防火墙规则和已配对手机里保存的地址也全部对不上。
-- **日志位置**：运行日志保存在 `%LOCALAPPDATA%\HanDeck\handeck.log`（按 5 MB × 3 份轮转）。
+- **Linux 防火墙与桌面权限**：按发行版防火墙开放 TCP 5202 与 UDP 5353；音量、亮度、媒体、剪贴板等可选工具缺失时只能使用已具备的能力，Wayland 输入注入和托盘行为取决于合成器与桌面环境。
+- **日志位置**：Windows 为 `%LOCALAPPDATA%\HanDeck\handeck.log`；Linux 为 `$XDG_DATA_HOME/HanDeck/handeck.log`（默认 `~/.local/share/HanDeck/handeck.log`），按 5 MB × 3 份轮转。
 
 ### 修改图标、文案与配色
 
@@ -242,21 +257,25 @@ uv pip install --python .venv\Scripts\python.exe -r server\requirements.txt
 
 ### 打包发布
 
-服务端使用 PyInstaller 打包，`server/build.spec` 已配置就绪。Android 客户端使用 `cargo tauri android build --apk`，具体环境配置请参阅[客户端仓库](https://github.com/lanzeweie/HanDesk-client)。
+服务端使用 **Nuitka standalone 目录式**打包，不使用单文件自解压形态：
+
+- Windows：`打包资源/windows-build.ps1` 生成绿色包 zip、Inno Setup 安装包，另有 MSIX 脚本。
+- Linux x86_64：`打包资源/linux-build.sh` 生成 `dist/linux-x64/HanDeck/` 与 portable `.tar.gz`；`--rpm` / `--deb` 在对应工具存在时生成 RPM / DEB。Linux 构建脚本不会 `sudo`、不会自动安装系统包，缺失的 `rpmbuild` / `dpkg-deb` / `patchelf` 会明确报错。
+- Android 客户端使用 `cargo tauri android build --apk`，具体环境配置请参阅[客户端仓库](https://github.com/lanzeweie/HanDesk-client)。
 
 ## 目录结构
 
 ```
 HanDeck/
-├─ server/                      服务端（Python 3.12，当前仅支持 Windows）
+├─ server/                      服务端（Python 3.12，Windows + Linux x86_64）
 │  ├─ main.py                   唯一启动入口：托盘 + uvicorn + mDNS + watchdog + 单实例互斥
 │  ├─ ws_handler.py             WebSocket 鉴权、帧路由、连接池、执行回执
 │  ├─ i18n.py                   中英文案（中文原文即 key）
 │  ├─ netguard.py               仅放行本机请求
 │  ├─ receipts.py               执行回执捕获（stdout / stderr）
-│  ├─ version_check.py          检查 GitHub 最新 Release
+│  ├─ version_check.py          Windows 按渠道检查更新；Linux 固定 GitHub Release
 │  ├─ requirements.txt          依赖清单，按 [跨平台] / [Windows] 分段
-│  ├─ build.spec                PyInstaller 打包配置
+│  ├─ build.spec                旧 PyInstaller 配置（仅留档，当前用 Nuitka）
 │  ├─ assets/                   应用与托盘图标（16–512 多尺寸 + ico）
 │  ├─ auth/                     pairing.py（扫码 / 口令）、hmac_guard.py（逐帧签名）
 │  ├─ config/                   store.py：数据目录、四份 JSON 的原子读写、旧目录迁移
@@ -316,9 +335,10 @@ HanDeck/
 
 ## 已知限制
 
-- **平台支持**：受控端目前仅支持 Windows。macOS 与 Linux 的适配思路已写入架构文档，代码尚未实现。
+- **平台支持**：受控端支持 Windows 10 / 11 与 Linux x86_64（桌面会话 + `--headless`）。Linux 首版不提供 GPU 遥测和媒体封面，外部工具或桌面权限不足时按能力降级，不声明支持所有 Linux 发行版。
+- **Linux 打包边界**：portable `.tar.gz` 已由 Nuitka standalone 产物生成；RPM / DEB 需要目标环境具备 `rpmbuild` / `dpkg-deb`，仍需在目标发行版真机安装验证；最低发行版以产物 GLIBC 符号记录与后续实测为准。
 - **传输层加密**：WebSocket 传输目前为 `ws://` 明文，身份认证与防重放由签名保障，通信内容本身不做加密——同网段抓包可以看到谁在发送指令及携带的参数，但看不到实际执行的命令（网络上仅流转 `action_id`）。
-- **权限穿透**：受限于 Windows UIPI 机制，模拟键鼠输入无法穿透管理员权限窗口（如任务管理器、UAC 弹窗等），这类界面仍需手动操作。
+- **权限穿透**：Windows UIPI 会阻止模拟键鼠输入穿透管理员权限窗口（如任务管理器、UAC 弹窗等）；Linux Wayland 的合成器安全策略也可能拒绝全局输入注入，X11 与 Wayland 不能视为同等能力。
 - **本机限制**：Web 编辑器出于安全考虑仅允许本机打开，手机端无法访问。
 - **社区导入范围**：社区「一键导入」只会请求当前浏览器所在电脑的 `127.0.0.1`，在手机浏览器上点击无效。
 - **浏览器预览限制**：直接用手机浏览器打开界面时，无法使用 mDNS 自动发现，剪贴板读取也受浏览器策略限制；完整体验请安装 Android App。

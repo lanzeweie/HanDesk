@@ -199,7 +199,7 @@ class ImportDialog(wx.Dialog):
             meta.append(i18n.t("整行"))
         if self._payload.get("wait"):
             meta.append(i18n.t("等待完成"))
-        if self._payload.get("show_window"):
+        if self._payload.get("show_window") and process.is_windows_platform():
             meta.append(i18n.t("会弹出终端窗口"))
         if self._payload["author"]:
             meta.append(i18n.t("来自 {author}", author=self._payload["author"]))
@@ -335,13 +335,19 @@ class ImportDialog(wx.Dialog):
             if self._stop_requested:
                 self._test_starting = False
                 return
+        kwargs: dict[str, object] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+        }
+        if process.is_windows_platform():
+            kwargs["creationflags"] = process.hidden_flags(True)
+        else:
+            kwargs["start_new_session"] = True
         try:
             proc = subprocess.Popen(
                 process.program_args(self._payload["command"], self._payload["shell_kind"]),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                creationflags=process.hidden_flags(True),
+                **kwargs,
             )
         except OSError as exc:
             with self._proc_lock:
@@ -394,6 +400,13 @@ class ImportDialog(wx.Dialog):
         wx.CallAfter(self._finish_test, text, tail)
 
     def _kill(self, proc: subprocess.Popen) -> None:
+        if not process.is_windows_platform():
+            try:
+                if not process.kill_tree_sync(proc.pid):
+                    logger.warning("Linux 测试进程 %s 未能完全终止", proc.pid)
+            except Exception:
+                logger.debug("收掉测试进程失败", exc_info=True)
+            return
         try:
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
@@ -428,7 +441,7 @@ class ImportDialog(wx.Dialog):
             self._proc = None
         if proc is None or proc.poll() is not None:
             return
-        # taskkill 最多阻塞 5 秒，放后台线程避免冻住 GUI 主线程。
+        # 收进程树可能阻塞几秒，放后台线程避免冻住 GUI 主线程。
         threading.Thread(target=self._kill, args=(proc,), daemon=True).start()
 
     def close_silently(self) -> None:

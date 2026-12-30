@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lanzeweie.HanDeck</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>HanDeck</name>
+  <name xml:lang="zh_CN">涵涵轻控</name>
+  <summary>Lightweight LAN phone remote control and custom command cards</summary>
+  <summary xml:lang="zh_CN">把复杂的命令变成一个快捷入口，局域网手机遥控电脑</summary>
+  <description>
+    <p>HanDeck is a lightweight LAN remote for your computer. A phone on the same network controls volume, screen brightness, media playback, keyboard and mouse, trackpad, and clipboard.</p>
+    <p>It includes a built-in Web visual editor for custom command cards and one-click import from the command hub. Optional Linux system tools are detected at runtime without hard dependencies.</p>
+    <p xml:lang="zh_CN">涵涵轻控（HanDeck）是一个轻巧的局域网遥控服务端。同一局域网下的手机可调节电脑音量与屏幕亮度、控制媒体播放、使用触控板与键鼠、同步剪贴板。</p>
+    <p xml:lang="zh_CN">内置浏览器可视化编辑器，支持自定义指令卡片与命令社区一键导入；Linux 下按需检测系统能力工具，无强绑定依赖。</p>
+  </description>
+  <launchable type="desktop-id">handeck.desktop</launchable>
+  <provides>
+    <binary>handeck</binary>
+  </provides>
+  <url type="homepage">https://github.com/lanzeweie/HanDesk</url>
+  <developer id="io.github.lanzeweie">
+    <name>涵涵大王</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

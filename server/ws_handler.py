@@ -256,12 +256,13 @@ def _render_command(command: str, value) -> str:
 def _should_detach(item: dict, rendered: str) -> bool:
     """GUI 程序启动后不会自己退出，等它等于永远等不到回执。
 
-    `_wait` 字段可以显式覆盖；没配时按 PE 子系统判断。这样 `taskmgr.exe`
-    这类单实例程序不会再因为第二实例返回 E_ABORT（0x80004004）被误判成失败，
-    也不会在首次启动时把连接卡到等待上限。
+    `_wait` 字段可以显式覆盖；Windows 没配时再按 PE 子系统判断。Linux 不读
+    PE 头，只认 `_wait`，避免把普通命令误当成常驻 GUI 程序。
     """
     if "_wait" in item:
         return not bool(item["_wait"])
+    if not process.is_windows_platform():
+        return False
     exe = process.first_token_executable(rendered)
     return bool(exe and process.is_gui_subsystem(exe))
 
@@ -272,18 +273,24 @@ def _should_detach(item: dict, rendered: str) -> bool:
 
 
 async def _spawn_streaming(command: str, shell_kind: str, hidden: bool):
-    """起进程并接住它的两个输出流。asyncio 子进程在 Windows 上走 Proactor，不用另开线程。"""
+    """起进程并接住它的两个输出流；平台参数只在对应系统上传。"""
+    kwargs: dict[str, object] = {
+        "stdin": asyncio.subprocess.DEVNULL,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+    }
+    if process.is_windows_platform():
+        kwargs["creationflags"] = process.hidden_flags(hidden)
+    else:
+        kwargs["start_new_session"] = True
     return await asyncio.create_subprocess_exec(
         *process.program_args(command, shell_kind),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        creationflags=process.hidden_flags(hidden),
+        **kwargs,
     )
 
 
 async def _kill_tree(proc) -> None:
-    """薄包装：已经退了就没什么可收的，taskkill 收不掉才退回直接杀手上这个进程。"""
+    """薄包装：已经退了就没什么可收的，平台进程树收不掉才退回直接杀手上这个进程。"""
     if proc.returncode is not None:
         return
     if await process.kill_tree(proc.pid):
@@ -607,7 +614,7 @@ async def _execute_action(payload: dict, conn: Connection | None = None) -> dict
             value = result
     elif command:
         rendered = _render_command(str(command), value)
-        shell_kind = "powershell" if item.get("_shell") == "powershell" else "cmd"
+        shell_kind = process.normalize_shell(item.get("_shell"))
         hidden = item.get("_hidden", True) is not False
         detached = _should_detach(item, rendered)
         if item.get("_receipt") and not detached and conn is not None:

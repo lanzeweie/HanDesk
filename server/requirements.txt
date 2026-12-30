@@ -20,14 +20,15 @@ qrcode[pil]>=7.4           # 配对二维码
 Pillow>=10.0               # 二维码位图
 psutil>=5.9                # 网卡/MAC 探测；遥测（CPU/内存）跨平台同源
 
-# ---- [Windows] 桌面环境 ----
-wxPython>=4.2.1            # 托盘 + 配对弹窗；三端均有 wx，菜单与主题需分别校准
-plyer>=2.1                 # 系统通知；Windows 下走 Win32 Shell_NotifyIcon
+# ---- 桌面环境 ----
+wxPython>=4.2.1            # 托盘 + 配对弹窗；Linux 走 wxGTK
+plyer>=2.1; sys_platform == "win32"  # 系统通知只在 Windows 分支使用
+dbus-next>=0.2.3; sys_platform == "linux"  # Linux StatusNotifierItem / DBusMenu 托盘
 
 # ---- [Windows] 硬件控制（跨平台时逐项替换）----
-pycaw>=20240210            # 音量：Windows Core Audio（comtypes / pywin32 随它一并装，跨平台时整组替换）
-winsdk==1.0.0b10           # 媒体信息：SMTC（Windows 10+ WinRT）
-screen-brightness-control>=0.22  # 亮度：DDC/CI，Windows 路径为 Dxva2
+pycaw>=20240210; sys_platform == "win32"        # 音量：Windows Core Audio
+winsdk==1.0.0b10; sys_platform == "win32"       # 媒体 / MSIX：Windows 10+ WinRT
+screen-brightness-control>=0.22; sys_platform == "win32"  # 亮度：Windows DDC/CI
 
 # ---- [打包] 仅打包需要，开发时可不装 ----
 # pyinstaller>=6.0

@@ -3,7 +3,7 @@
 - 中文环境原样返回；英文查 `_EN`，查不到就退回中文。
   漏翻只会看到中文，不会把 `tray.pair_qr` 这种 key 泄到界面上。
 - 偏好存 id.json 的 `lang` 字段：`system` / `zh` / `en`，首次启动默认 `system`。
-- `system` 走 Windows 的界面语言（GetUserDefaultUILanguage），拿不到再退回 locale。
+- `system` 在 Windows 走界面语言（GetUserDefaultUILanguage），Linux 走 locale。
   只有中英两种：中文（含 zh-TW / zh-HK）走中文，其余语言一律英文。
 - 这里只管服务端自己弹的窗口、托盘、编辑器页面。手机端文案由客户端自己的
   js/i18n.js 决定，服务端推下去的回执文字跟服务端语言走。
@@ -38,7 +38,7 @@ _EN: dict[str, str] = {
     "服务地址：{addr}": "Server: {addr}",
     "当前版本 {version}": "Version {version}",
     "配对新手机": "Pair new phone",
-    "开机自启动": "Start with Windows",
+    "开机自启动": "Launch at startup",
     "打开编辑器": "Open editor",
     "打开命令社区": "Open command hub",
     "打开数据目录": "Open data folder",
@@ -67,16 +67,20 @@ _EN: dict[str, str] = {
     "打不开浏览器，请手动访问 {url}": "Could not open a browser. Open {url} manually.",
     "打不开浏览器，社区地址：{url}": "Could not open a browser. Command hub: {url}",
     "打不开浏览器，地址：{url}": "Could not open a browser: {url}",
-    "已开启开机自启动": "Start with Windows enabled",
-    "已关闭开机自启动": "Start with Windows disabled",
+    "已开启开机自启动": "Launch at startup enabled",
+    "已关闭开机自启动": "Launch at startup disabled",
     "Windows 没有接受这次改动，请到「设置 → 应用 → 启动」里手动设置。":
         "Windows did not accept the change. Set it manually in Settings > Apps > Startup.",
     "写入注册表失败，可能被安全软件拦截。":
         "Could not write the registry entry — a security tool may be blocking it.",
+    "写入桌面自启动文件失败，请检查自启动目录的权限。":
+        "Could not write the desktop autostart file. Check permissions on the autostart folder.",
     "数据目录：{path}": "Data folder: {path}",
     "HanDeck 已在后台运行": "HanDeck is running in the background",
     "右键托盘图标可以勾选「开机自启动」，下次开机它自己就起来了。":
-        "Right-click the tray icon and tick “Start with Windows” so it starts on its own next time.",
+        "Right-click the tray icon and turn on “Launch at startup” so it starts on its own next time.",
+    "点击托盘图标可以勾选「开机自启动」，下次开机它自己就起来了。":
+        "Click the tray icon and turn on “Launch at startup” so it starts on its own next time.",
     # ---------------- 配对窗口 ----------------
     "HanDeck · 添加手机": "HanDeck · Add phone",
     "扫码": "QR code",
@@ -129,6 +133,12 @@ _EN: dict[str, str] = {
     "这条指令没有标题": "This command has no title",
     "这条指令不是给 Windows 的，本机跑不了":
         "This command is not for Windows, so it can't run on this computer",
+    "这条指令不是给 Linux 的，本机跑不了":
+        "This command is not for Linux, so it can't run on this computer",
+    "本平台不支持该 Shell：{shell}":
+        "This platform does not support the {shell} shell",
+    "Linux 首版只支持 sh 或 bash":
+        "The Linux release supports only sh or bash",
     # ---------------- 指令社区导入的确认窗 ----------------
     "从指令社区导入": "Import from the command hub",
     "确认后这张卡片会出现在手机主界面": "The card lands on your phone once you confirm",

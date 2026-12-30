@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import ctypes
 import logging
 import os
+import stat
 import sys
 import threading
 import time
@@ -38,6 +38,9 @@ from auth import pairing
 
 logger = logging.getLogger("handeck")
 
+_IS_WINDOWS = sys.platform == "win32"
+_IS_LINUX = sys.platform.startswith("linux")
+
 MUTEX_NAME = "Global\\HanDeck_Server_SingleInstance_Mutex"
 MUTEX_NAME_HEADLESS = "Global\\HanDeck_Server_SingleInstance_Mutex_Headless"
 LOG_FILE_NAME = "handeck.log"
@@ -52,14 +55,28 @@ SERVER_START_TIMEOUT = 8.0
 
 
 class SingleInstanceLock:
-    """Windows 命名互斥体：杜绝用户双击两次导致端口冲突。"""
+    """单实例锁：Windows 用命名互斥体，Linux 用 XDG runtime 下的 flock。"""
 
     def __init__(self, name: str):
         self.name = name
         self.handle = None
+        self.fd: int | None = None
         self.already_running = False
+        self.error: str | None = None
+
+    def _report_lock_warning(self, message: str) -> None:
+        self.error = message
+        if logging.getLogger().hasHandlers():
+            logger.warning("%s", message)
 
     def acquire(self) -> bool:
+        if not _IS_WINDOWS:
+            return self._acquire_flock()
+        return self._acquire_windows_mutex()
+
+    def _acquire_windows_mutex(self) -> bool:
+        import ctypes
+
         # 用独立 WinDLL(use_last_error=True) + ctypes.get_last_error()，避免共享
         # windll 与 GetLastError() 之间被其他调用改写错误码导致漏判。
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -71,14 +88,82 @@ class SingleInstanceLock:
         if not handle:
             self.handle = None
             self.already_running = False
-            logger.warning("创建单实例互斥体失败（错误码 %s）", err)
+            self._report_lock_warning(f"创建单实例互斥体失败（错误码 {err}）")
             return False
         self.handle = handle
         self.already_running = err == 183  # ERROR_ALREADY_EXISTS
         return not self.already_running
 
+    def _lock_path(self) -> str:
+        lock_file = os.path.basename(self.name)
+        runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+        if runtime_dir and os.path.isdir(runtime_dir):
+            return os.path.join(runtime_dir, lock_file)
+        try:
+            os.makedirs(store.DATA_DIR, exist_ok=True)
+            return os.path.join(store.DATA_DIR, lock_file)
+        except OSError:
+            import tempfile
+
+            uid = os.getuid() if hasattr(os, "getuid") else 0
+            tmp_root = tempfile.gettempdir()
+            user_dir = os.path.join(tmp_root, f"handeck-{uid}")
+            try:
+                os.makedirs(user_dir, mode=0o700, exist_ok=True)
+                st = os.lstat(user_dir)
+                if stat.S_ISDIR(st.st_mode) and st.st_uid == uid:
+                    return os.path.join(user_dir, lock_file)
+            except OSError:
+                pass
+            stem, ext = os.path.splitext(lock_file)
+            return os.path.join(tmp_root, f"{stem}-{uid}{ext}")
+
+    def _acquire_flock(self) -> bool:
+        import fcntl
+
+        path = self._lock_path()
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(path, flags, 0o600)
+        except OSError as exc:
+            self._report_lock_warning(f"创建单实例锁文件失败（{path}）：{exc}")
+            return False
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or (
+                hasattr(os, "getuid") and st.st_uid != os.getuid()
+            ):
+                os.close(fd)
+                self._report_lock_warning(f"单实例锁文件类型或归属异常（{path}）")
+                return False
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            self.already_running = True
+            return False
+        except OSError as exc:
+            os.close(fd)
+            self._report_lock_warning(f"读取单实例锁失败（{path}）：{exc}")
+            return False
+        self.fd = fd
+        return True
+
     def release(self) -> None:
+        if self.fd is not None:
+            try:
+                import fcntl
+
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
         if self.handle:
+            import ctypes
+
             try:
                 ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(self.handle))
             except Exception:
@@ -88,9 +173,16 @@ class SingleInstanceLock:
 
 def _notify_already_running(silent: bool) -> None:
     message = "HanDeck 服务端已在运行中，请查看系统托盘。"
+    if not _IS_WINDOWS:
+        if logging.getLogger().hasHandlers():
+            logger.warning(message)
+        print(message, file=sys.stderr)
+        return
     if silent:
         print(message)
         return
+    import ctypes
+
     try:
         ctypes.windll.user32.MessageBoxW(0, message, "HanDeck", 0x40)
     except Exception:
@@ -105,6 +197,8 @@ def _has_package_identity() -> bool:
     系统侧行为，应用拦不住）。这种重复启动必须静默退出，否则用户点一下通知
     就等于又启动了一次程序。
     """
+    if not _IS_WINDOWS:
+        return False
     import msix_store
 
     return msix_store.has_package_identity()
@@ -146,6 +240,10 @@ def setup_logging(*, with_console: bool, level: int = logging.INFO) -> None:
     # 这两个库在 5 秒轮询下会刷大量无害噪音（WMI 探测失败、COM 释放细节）
     logging.getLogger("screen_brightness_control").setLevel(logging.ERROR)
     logging.getLogger("comtypes").setLevel(logging.WARNING)
+    if not _IS_WINDOWS:
+        # --verbose 下 watchdog 会为数据目录里的 handeck.log 自身写事件，
+        # 再把调试日志写回同一个文件，形成日志自激。
+        logging.getLogger("watchdog.observers").setLevel(logging.WARNING)
 
 
 # --------------------------------------------------------------------------- #
@@ -154,10 +252,26 @@ def setup_logging(*, with_console: bool, level: int = logging.INFO) -> None:
 
 
 def _build_orderlist_watcher():
-    from watchdog.events import FileSystemEventHandler
+    from watchdog.events import (
+        EVENT_TYPE_CLOSED,
+        EVENT_TYPE_CREATED,
+        EVENT_TYPE_DELETED,
+        EVENT_TYPE_MODIFIED,
+        EVENT_TYPE_MOVED,
+        FileSystemEventHandler,
+    )
     from watchdog.observers import Observer
 
     target = os.path.normcase(os.path.abspath(store.ORDERLIST_PATH))
+    # Linux inotify 读文件也会发 opened / closed_no_write / attrib；
+    # 必须只认真实变更事件，否则广播时重读 orderlist.json 会触发 closed_no_write 形成死循环。
+    mutation_events = {
+        EVENT_TYPE_CREATED,
+        EVENT_TYPE_MODIFIED,
+        EVENT_TYPE_MOVED,
+        EVENT_TYPE_DELETED,
+        EVENT_TYPE_CLOSED,
+    }
 
     class OrderlistWatch(FileSystemEventHandler):
         """编辑器保存 / 手工编辑都会触发；原子替换产生的是 moved/created。"""
@@ -169,7 +283,9 @@ def _build_orderlist_watcher():
             self._lock = threading.Lock()
 
         def on_any_event(self, event) -> None:  # noqa: ANN001 - watchdog 事件
-            if getattr(event, "event_type", "") == "opened":
+            if getattr(event, "is_directory", False):
+                return
+            if getattr(event, "event_type", "") not in mutation_events:
                 return
             candidates = [
                 getattr(event, "src_path", "") or "",
@@ -409,15 +525,27 @@ def _start_services_async(lock: SingleInstanceLock, target_port: int) -> None:
 
 def _startup_failed(lock: SingleInstanceLock, port: int) -> None:
     """GUI 线程：端口起不来时弹一句，然后按正常退出流程收尾。"""
-    try:
-        ctypes.windll.user32.MessageBoxW(
-            0,
-            f"WebSocket 端口 {port} 启动失败，可能被其他程序占用。",
-            "HanDeck",
-            0x10,
-        )
-    except Exception:
-        logger.exception("提示启动失败时出错")
+    message = f"WebSocket 端口 {port} 启动失败，可能被其他程序占用。"
+    if _IS_WINDOWS:
+        import ctypes
+
+        try:
+            ctypes.windll.user32.MessageBoxW(0, message, "HanDeck", 0x10)
+        except Exception:
+            logger.exception("提示启动失败时出错")
+    else:
+        logger.error(message)
+        shown = False
+        try:
+            import wx
+
+            if _gui_bridge.app is not None:
+                wx.MessageBox(message, "HanDeck", wx.OK | wx.ICON_ERROR)
+                shown = True
+        except Exception:
+            logger.debug("显示启动失败对话框失败", exc_info=True)
+        if not shown:
+            print(message, file=sys.stderr)
     _perform_shutdown(lock, _gui_bridge.tray, _gui_bridge.app)
 
 
@@ -500,6 +628,13 @@ def _perform_shutdown(lock: SingleInstanceLock, tray=None, wx_app=None) -> None:
             logger.warning("uvicorn 线程在 5 秒内未退出，继续清理")
 
     if tray is not None:
+        if not _IS_WINDOWS:
+            try:
+                from control import _linux_dbus
+
+                _linux_dbus.set_osd_fallback_hook(None)
+            except Exception:
+                pass
         tray.shutdown()
 
     lock.release()
@@ -523,7 +658,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--headless",
         action="store_true",
-        help="不创建托盘与编辑器（仅用于开发联调），其余服务照常启动",
+        help="不创建托盘与配对窗口（仅用于开发联调），其余服务照常启动",
     )
     parser.add_argument(
         "--port",
@@ -562,9 +697,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     _configure_stdio()
 
+    # wxGTK 的 TaskBarIcon 依赖 XEmbed；GNOME/KDE 的 Wayland 会话只有
+    # XWayland 存在时才提供 legacy tray。必须在 import wx 之前切后端。
+    if (
+        not args.headless
+        and not _IS_WINDOWS
+        and not os.environ.get("GDK_BACKEND")
+        and os.environ.get("WAYLAND_DISPLAY")
+        and os.environ.get("DISPLAY")
+    ):
+        os.environ["GDK_BACKEND"] = "x11"
+
     # 重复启动的提示是 Win32 MessageBox，在 wx 初始化之前就弹出并返回了。
     # DPI 感知必须比任何窗口更早生效，否则 125% / 150% 缩放下整窗被位图拉伸，字发虚。
-    if not args.headless:
+    if not args.headless and _IS_WINDOWS:
         try:
             from gui import theme
 
@@ -572,12 +718,23 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             logger.debug("提前启用 DPI 感知失败", exc_info=True)
 
-    lock = SingleInstanceLock(MUTEX_NAME_HEADLESS if args.headless else MUTEX_NAME)
+    if _IS_WINDOWS:
+        lock_name = MUTEX_NAME_HEADLESS if args.headless else MUTEX_NAME
+    else:
+        lock_name = "handeck-headless.lock" if args.headless else "handeck-gui.lock"
+    lock = SingleInstanceLock(lock_name)
     if not lock.acquire():
         # 包内重复启动基本都是点系统通知时被 Windows 当成「激活应用」拉起来的，
         # 用户要的是点了没反应，所以不弹提示直接退出。
         if not args.headless and _has_package_identity():
             return 0
+        if not lock.already_running:
+            if not _IS_WINDOWS:
+                detail = f"：{lock.error}" if lock.error else ""
+                print(f"无法获取单实例锁，HanDeck 启动失败{detail}", file=sys.stderr)
+                return 1
+            if lock.error and not logging.getLogger().hasHandlers():
+                print(f"HanDeck: {lock.error}", file=sys.stderr)
         _notify_already_running(args.headless)
         return 0
 
@@ -592,8 +749,21 @@ def main(argv: list[str] | None = None) -> int:
     target_port = int(args.port or store.get_port())
 
     if args.headless:
-        if not _start_services(target_port):
-            logger.error("启动失败：WebSocket 端口 %s 被占用或被拦截", target_port)
+        try:
+            services_started = _start_services(target_port)
+        except KeyboardInterrupt:
+            # uvicorn 已经监听、mDNS 还没注册完时也会被 Ctrl-C 打断；Linux 先收尾，
+            # 不让启动阶段绕过主循环的优雅退出。Windows 保持原有中断行为。
+            if not _IS_LINUX:
+                raise
+            logger.info("收到中断信号")
+            _perform_shutdown(lock)
+            return 0
+        if not services_started:
+            message = f"启动失败：WebSocket 端口 {target_port} 被占用或被拦截"
+            logger.error(message)
+            if not _IS_WINDOWS:
+                print(message, file=sys.stderr)
             lock.release()
             return 1
         ip = store.get_local_ipv4()
@@ -639,6 +809,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # DPI 感知已在 main() 开头启用，这里直接建 App。
     wx_app = wx.App(False)
+    wx_app.SetAppName("HanDeck")
+    if not _IS_WINDOWS and hasattr(wx_app, "SetExitOnFrameDelete"):
+        # Linux 托盘没有顶层窗口；即使 keepalive Frame 被系统销毁，也不要把
+        # MainLoop 的退出权交给最后一个 Frame，只由托盘退出流程显式结束。
+        wx_app.SetExitOnFrameDelete(False)
     tray = HanDeckTray(_runtime, on_exit=lambda: _perform_shutdown(lock, tray, wx_app))
     _gui_bridge.tray = tray
     _gui_bridge.app = wx_app
@@ -647,6 +822,12 @@ def main(argv: list[str] | None = None) -> int:
         wx.CallLater(2000, tray.suggest_autostart)
     # 社区一键导入要问过用户才落盘；headless 不注册，按同意处理。
     community_routes.set_confirm_hook(_confirm_import)
+    if not _IS_WINDOWS:
+        from control import _linux_dbus
+
+        _linux_dbus.set_osd_fallback_hook(
+            lambda kind, value, muted: wx_call_safely(_show_linux_osd, kind, value, muted)
+        )
 
     logger.info("托盘已就绪：%s（ws://%s:%s/ws）", store.get_server_name(), ip, target_port)
     threading.Thread(
@@ -690,6 +871,12 @@ def _notify_pairing_success(device_id: str, device_name: str) -> None:
     tray = _gui_bridge.tray
     if tray is not None:
         tray.notify_pairing(device_id, device_name)
+
+
+def _show_linux_osd(kind: str, value: int, muted: bool) -> None:
+    tray = _gui_bridge.tray
+    if tray is not None:
+        tray.show_osd(kind, value, muted=muted)
 
 
 def _confirm_import(payload: dict) -> str:

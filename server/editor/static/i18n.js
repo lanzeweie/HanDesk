@@ -117,6 +117,8 @@
         '运行环境': 'Shell',
         'cmd 适合一行系统命令；PowerShell 适合要多步处理的脚本。':
             'cmd suits one-line system commands; PowerShell suits multi-step scripts.',
+        'sh 适合一行系统命令；bash 适合要多步处理的脚本。':
+            'sh suits one-line system commands; bash suits multi-step scripts.',
         '运行方式': 'Run mode',
         '启动即走：命令发出就结束，适合打开程序。等待完成：等它真的跑完并拿到退出码，适合关机、脚本这类要确认结果的命令；连续 60 秒没有任何输出会当成卡住停掉。':
             'Launch and go: fire and forget, good for opening apps. Wait for it: waits for the exit code, good for shutdown and scripts; 60 seconds without output counts as stuck and stops it.',
@@ -137,6 +139,8 @@
         '确定要关机吗？': 'Shut down now?',
         '命令要自己退出才有回执。连续 60 秒没有任何输出会当成卡住停掉；任务管理器这类一直不关的程序会跑满 5 分钟被强制结束。':
             'A command must exit to produce output. 60 seconds without output counts as stuck; programs that never close (like Task Manager) are stopped at 5 minutes.',
+        '命令要自己退出才有回执。连续 60 秒没有任何输出会当成卡住停掉；一直不退出又不输出内容的程序会跑满 5 分钟被强制结束。':
+            'A command must exit to produce output. 60 seconds without output counts as stuck; programs that stay open without output are stopped at 5 minutes.',
         '打开时执行': 'Command on',
         '开关从「关」拨到「开」时，电脑跑的这条命令。':
             'Runs on this computer when the toggle goes from off to on.',

@@ -54,9 +54,38 @@
         serverName: '',
         communityUrl: '',
         dragging: null,
+        platform: 'windows',
+        shells: ['cmd', 'powershell'],
+        defaultShell: 'cmd',
     };
 
     const $ = (id) => document.getElementById(id);
+
+    function isLinux() {
+        return state.platform === 'linux';
+    }
+
+    function normalizeShell(value) {
+        const supported = state.shells && state.shells.length ? state.shells : ['cmd', 'powershell'];
+        const candidate = String(value || '').trim().toLowerCase();
+        if (supported.indexOf(candidate) >= 0) return candidate;
+        if (supported.indexOf(state.defaultShell) >= 0) return state.defaultShell;
+        return supported[0];
+    }
+
+    function shellOptions() {
+        const supported = state.shells && state.shells.length ? state.shells : ['cmd', 'powershell'];
+        return supported.map((value) => ({
+            value: value,
+            label: value === 'powershell' ? 'PowerShell' : value,
+        }));
+    }
+
+    function shellHelp() {
+        return isLinux()
+            ? 'sh 适合一行系统命令；bash 适合要多步处理的脚本。'
+            : 'cmd 适合一行系统命令；PowerShell 适合要多步处理的脚本。';
+    }
 
     // ------------------------------------------------------------------ 工具
 
@@ -710,7 +739,7 @@
     }
 
     function runRow(item) {
-        const shell = item._shell === 'powershell' ? 'powershell' : 'cmd';
+        const shell = normalizeShell(item._shell);
         const waiting = item._wait ? 'wait' : 'launch';
         const hidden = item._hidden === false ? 'normal' : 'hidden';
 
@@ -726,12 +755,8 @@
                 '</div>');
         }
 
-        markup += inlineItem('运行环境',
-            'cmd 适合一行系统命令；PowerShell 适合要多步处理的脚本。',
-            segmentedMarkup('f-shell', [
-                { value: 'cmd', label: 'cmd' },
-                { value: 'powershell', label: 'PowerShell' },
-            ], shell, 'sm', false));
+        markup += inlineItem('运行环境', shellHelp(),
+            segmentedMarkup('f-shell', shellOptions(), shell, 'sm', false));
 
         markup += inlineItem('运行方式',
             '启动即走：命令发出就结束，适合打开程序。等待完成：等它真的跑完并拿到退出码，' +
@@ -741,12 +766,14 @@
                 { value: 'wait', label: '等待完成' },
             ], waiting, 'sm', false));
 
-        markup += inlineItem('终端窗口',
-            '隐藏：不闪黑窗口。显示：命令自己弹窗，调试时能看清报错。',
-            segmentedMarkup('f-window', [
-                { value: 'hidden', label: '隐藏' },
-                { value: 'normal', label: '显示' },
-            ], hidden, 'sm', false));
+        if (!isLinux()) {
+            markup += inlineItem('终端窗口',
+                '隐藏：不闪黑窗口。显示：命令自己弹窗，调试时能看清报错。',
+                segmentedMarkup('f-window', [
+                    { value: 'hidden', label: '隐藏' },
+                    { value: 'normal', label: '显示' },
+                ], hidden, 'sm', false));
+        }
 
         // 启动即走下没有回执可言：进程在后台自己跑，手机端也不消费它的输出。
         const receiptOff = !item._wait;
@@ -785,6 +812,12 @@
     function receiptNote(item) {
         // 启动即走没有回执，这条说明只在「等待完成 + 开了回执」时才有意义。
         if (!item._wait || !item._receipt) return '';
+        if (isLinux()) {
+            return T(
+                '命令要自己退出才有回执。连续 60 秒没有任何输出会当成卡住停掉；' +
+                    '一直不退出又不输出内容的程序会跑满 5 分钟被强制结束。'
+            );
+        }
         return T(
             '命令要自己退出才有回执。连续 60 秒没有任何输出会当成卡住停掉；' +
                 '任务管理器这类一直不关的程序会跑满 5 分钟被强制结束。'
@@ -814,24 +847,37 @@
 
     function renderExec(item) {
         const body = $('exec-body');
+        const examples = isLinux()
+            ? {
+                toggleOn: 'systemctl --user start my-service',
+                toggleOff: 'systemctl --user stop my-service',
+                slider: 'brightnessctl set {value}%',
+                button: 'loginctl lock-session',
+            }
+            : {
+                toggleOn: 'start "" "D:\\Tools\\light.exe" --on',
+                toggleOff: 'start "" "D:\\Tools\\light.exe" --off',
+                slider: '"D:\\Tools\\monitor.exe" --brightness {value}',
+                button: 'shutdown /s /t 10',
+            };
         let markup = '<div class="group-grid">';
 
         if (item.type === 'toggle') {
             markup += cmdBlock({
                 key: 'on', label: '打开时执行',
                 help: '开关从「关」拨到「开」时，电脑跑的这条命令。',
-                placeholder: 'start "" "D:\\Tools\\light.exe" --on',
+                placeholder: examples.toggleOn,
             });
             markup += cmdBlock({
                 key: 'off', label: '关闭时执行',
                 help: '开关从「开」拨到「关」时，电脑跑的这条命令。',
-                placeholder: 'start "" "D:\\Tools\\light.exe" --off',
+                placeholder: examples.toggleOff,
             });
         } else if (item.type === 'slider') {
             markup += cmdBlock({
                 key: 'exec', label: '命令', wide: true,
                 help: '拖动滑块时电脑跑这条命令。写 {value} 的位置会换成当前数值。',
-                placeholder: '"D:\\Tools\\monitor.exe" --brightness {value}',
+                placeholder: examples.slider,
                 note: T('{value} 换成 {min}–{max} 之间的数值', {
                     value: '{value}',
                     min: num(item.min, 0),
@@ -857,7 +903,7 @@
             markup += cmdBlock({
                 key: 'exec', label: '命令', wide: true,
                 help: '手机按下按钮后，电脑跑的这条命令。',
-                placeholder: 'shutdown /s /t 10',
+                placeholder: examples.button,
             });
         }
 
@@ -973,7 +1019,7 @@
                 headers: { 'Content-Type': 'application/json', 'X-HanDeck-Editor': '1' },
                 body: JSON.stringify({
                     command: rendered,
-                    shell: item._shell === 'powershell' ? 'powershell' : 'cmd',
+                    shell: normalizeShell(item._shell),
                 }),
                 signal: controller.signal,
             });
@@ -1130,7 +1176,7 @@
             _exec: '',
             _exec_on: '',
             _exec_off: '',
-            _shell: 'cmd',
+            _shell: state.defaultShell,
             _wait: false,
             _hidden: true,
             _receipt: false,
@@ -1197,7 +1243,7 @@
             out.value = num(item.value, out.min);
         }
 
-        out._shell = item._shell === 'powershell' ? 'powershell' : 'cmd';
+        out._shell = normalizeShell(item._shell);
         out._wait = !!item._wait;
         out._hidden = item._hidden !== false;
         out._receipt = out._wait && !!item._receipt;
@@ -1336,9 +1382,11 @@
     function importedItem(raw) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
         const source = Object.assign({}, raw);
-        // 上个项目的社区表把命令放在 datacommand 里，顺手接过来。
+        // 上个项目的社区表把命令放在 datacommand 里，顺手接过来；Windows 才去壳。
         if (!source._exec && typeof source.datacommand === 'string') {
-            source._exec = source.datacommand.replace(/^cmd\.exe\s*\/c\s+/i, '');
+            source._exec = isLinux()
+                ? source.datacommand
+                : source.datacommand.replace(/^cmd\.exe\s*\/c\s+/i, '');
         }
         if (!String(source.title || '').trim()) return null;
 
@@ -1353,7 +1401,7 @@
         item.title = clampText(String(item.title).trim(), DEFENSE.title);
         item.subtitle = clampText(String(item.subtitle || '').trim(), DEFENSE.subtitle);
         item.require_confirm = !!item.require_confirm;
-        item._shell = item._shell === 'powershell' ? 'powershell' : 'cmd';
+        item._shell = normalizeShell(item._shell);
         item._wait = !!item._wait;
         item._hidden = item._hidden !== false;
         item._receipt = item._wait && !!item._receipt;
@@ -1467,14 +1515,18 @@
     // 提示词是纯文本资产（static/ai-card-prompt.txt），改内容不用动 JS；
     // 点开才取，不占首屏。
 
-    const AI_PROMPT_URL = '/editor/assets/ai-card-prompt.txt';
+    function aiPromptUrl() {
+        return isLinux()
+            ? '/editor/assets/ai-card-prompt-linux.txt'
+            : '/editor/assets/ai-card-prompt.txt';
+    }
 
     async function loadAiPrompt() {
         const box = $('ai-prompt-text');
         if (box.dataset.loaded === '1') return;
         box.textContent = T('正在读取…');
         try {
-            const response = await fetch(AI_PROMPT_URL, { cache: 'no-store' });
+            const response = await fetch(aiPromptUrl(), { cache: 'no-store' });
             if (!response.ok) throw new Error('HTTP ' + response.status);
             box.textContent = await response.text();
             box.dataset.loaded = '1';
@@ -2193,6 +2245,17 @@
             const response = await fetch(API.state);
             if (!response.ok) throw new Error('HTTP ' + response.status);
             const data = await response.json();
+            state.platform = data.platform === 'linux' ? 'linux' : 'windows';
+            if (Array.isArray(data.shells) && data.shells.length) {
+                state.shells = data.shells.map((value) => String(value || '').toLowerCase()).filter(Boolean);
+            } else {
+                state.shells = state.platform === 'linux' ? ['sh', 'bash'] : ['cmd', 'powershell'];
+            }
+            const preferredShell = String(data.default_shell || '').toLowerCase();
+            state.defaultShell = state.shells.indexOf(preferredShell) >= 0
+                ? preferredShell
+                : state.shells[0];
+            document.documentElement.dataset.platform = state.platform;
             state.items = (data.items || []).map((item) => Object.assign({}, item));
             state.serverName = data.server_name || '';
             confirmedName = state.serverName;
